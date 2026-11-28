@@ -112,10 +112,10 @@ index 5704a7b..2b54492 100644
      default:
 diff --git a/webview-ui/src/office/engine/leisure.ts b/webview-ui/src/office/engine/leisure.ts
 new file mode 100644
-index 0000000..e4d92b3
+index 0000000..45202c7
 --- /dev/null
 +++ b/webview-ui/src/office/engine/leisure.ts
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,163 @@
 +/**
 + * ProjectN: what an agent does off duty. The host says `play` or `sleep` (`agentLeisure`):
 + * the character walks to a free game or bed and stays there until it has work again.
@@ -141,7 +141,6 @@ index 0000000..e4d92b3
 +/** The games, beds and sofas of a layout. */
 +export function leisureSpots(
 +  furniture: PlacedFurniture[],
-+  seats: Map<string, Seat>,
 +  tileMap: TileTypeVal[][],
 +  blocked: Set<string>,
 +): LeisureSpot[] {
@@ -172,15 +171,22 @@ index 0000000..e4d92b3
 +        bed: { x: item.col * TILE_SIZE + TILE_SIZE / 2, y: item.row * TILE_SIZE + BED_ANCHOR_Y_PX },
 +      });
 +    } else if (item.type.startsWith('SOFA')) {
-+      for (const seat of seats.values()) {
-+        if (seat.uid !== item.uid && !seat.uid.startsWith(`${item.uid}:`)) continue;
++      // One place per tile: side sofas are 1x2 (the left one is the mirrored side), the others 2x1.
++      const side = item.type.startsWith('SOFA_SIDE');
++      const dir = side
++        ? item.type.endsWith(':left')
++          ? Direction.LEFT
++          : Direction.RIGHT
++        : item.type.startsWith('SOFA_BACK')
++          ? Direction.UP
++          : Direction.DOWN;
++      for (let i = 0; i < 2; i++) {
 +        spots.push({
-+          id: seat.uid,
++          id: `${item.uid}:${i}`,
 +          kind: 'sofa',
-+          col: seat.seatCol,
-+          row: seat.seatRow,
-+          dir: seat.facingDir,
-+          seatId: seat.uid,
++          col: item.col + (side ? 0 : i),
++          row: item.row + (side ? i : 0),
++          dir,
 +        });
 +      }
 +    }
@@ -194,17 +200,10 @@ index 0000000..e4d92b3
 +  mode: Leisure,
 +  spots: LeisureSpot[],
 +  taken: Set<string>,
-+  seats: Map<string, Seat>,
 +): LeisureSpot | null {
 +  const rank = (s: LeisureSpot) =>
 +    (s.kind === 'sofa' ? 1000 : 0) + Math.abs(s.col - ch.tileCol) + Math.abs(s.row - ch.tileRow);
-+  const free = spots.filter(
-+    (s) =>
-+      (mode === 'play') === (s.kind === 'play') &&
-+      !taken.has(s.id) &&
-+      // A sofa someone works from isn't free, unless it's their own.
-+      (!s.seatId || s.seatId === ch.seatId || !seats.get(s.seatId)?.assigned),
-+  );
++  const free = spots.filter((s) => (mode === 'play') === (s.kind === 'play') && !taken.has(s.id));
 +  return free.sort((a, b) => rank(a) - rank(b))[0] ?? null;
 +}
 +
@@ -281,7 +280,7 @@ index 0000000..e4d92b3
 +  return true;
 +}
 diff --git a/webview-ui/src/office/engine/officeState.ts b/webview-ui/src/office/engine/officeState.ts
-index 1afd778..5f00700 100644
+index 1afd778..74a4a02 100644
 --- a/webview-ui/src/office/engine/officeState.ts
 +++ b/webview-ui/src/office/engine/officeState.ts
 @@ -34,12 +34,14 @@ import type {
@@ -325,7 +324,7 @@ index 1afd778..5f00700 100644
      this.forgetSelection(id);
      // Start despawn animation instead of immediate delete
      startMatrixEffect(ch, 'despawn');
-@@ -1193,6 +1207,105 @@ export class OfficeState {
+@@ -1193,6 +1207,147 @@ export class OfficeState {
      ch.contextReported = true;
    }
  
@@ -348,14 +347,61 @@ index 1afd778..5f00700 100644
 +      free.assigned = true;
 +      ch.seatId = free.uid;
 +    } else {
-+      if (!inRoom) return;
++      if (!inRoom) {
++        if (ch.isActive) this.takeComputer(ch);
++        return;
++      }
 +      this.freeSeat(ch.seatId);
 +      ch.seatId = ch.homeSeatId ?? null;
 +      ch.homeSeatId = undefined;
 +    }
 +    // At work it walks over; off duty it just changes desks.
++    if (ch.isActive) this.walkToDesk(ch);
++  }
++
++  /**
++   * ProjectN: someone working belongs at a computer (a seat outside the meeting rooms).
++   * Without one, it takes a free one, or swaps with whoever is off duty; with every
++   * computer in use, a meeting-room chair.
++   */
++  private takeComputer(ch: Character): void {
++    if (ch.seatId && this.seatZone(ch.seatId) === null) return;
++    const free = [...this.seats.keys()].filter((uid) => !this.seats.get(uid)!.assigned);
++    const computer = this.pickFromSeats(free.filter((uid) => this.seatZone(uid) === null));
++    if (computer) {
++      this.freeSeat(ch.seatId);
++      this.seats.get(computer)!.assigned = true;
++      ch.seatId = computer;
++    } else {
++      const deskOf = (c: Character) => (c.homeSeatId !== undefined ? c.homeSeatId : c.seatId);
++      const idle = [...this.characters.values()].find((c) => {
++        const desk = deskOf(c);
++        return c !== ch && !c.isActive && !c.isSubagent && !!desk && this.seatZone(desk) === null;
++      });
++      if (idle) {
++        const theirs = deskOf(idle)!;
++        if (idle.homeSeatId !== undefined) {
++          idle.homeSeatId = ch.seatId;
++        } else {
++          // Napping in that chair: it moves its nap to the other one.
++          if (!idle.spot) leaveSpot(idle);
++          idle.seatId = ch.seatId;
++        }
++        ch.seatId = theirs;
++      } else {
++        if (ch.seatId) return;
++        const chair = this.pickFromSeats(free);
++        if (!chair) return;
++        this.seats.get(chair)!.assigned = true;
++        ch.seatId = chair;
++      }
++    }
++    this.walkToDesk(ch);
++  }
++
++  private walkToDesk(ch: Character): void {
 +    const seat = ch.seatId ? this.seats.get(ch.seatId) : undefined;
-+    if (!ch.isActive || !seat) return;
++    if (!seat) return;
 +    leaveSpot(ch);
 +    const path = this.withOwnSeatUnblocked(ch, () =>
 +      findPath(ch.tileCol, ch.tileRow, seat.seatCol, seat.seatRow, this.tileMap, this.blockedTiles),
@@ -397,13 +443,8 @@ index 1afd778..5f00700 100644
 +    if (!ch.spot) {
 +      const taken = new Set<string>();
 +      for (const other of this.characters.values()) if (other.spot) taken.add(other.spot.id);
-+      const spots = leisureSpots(
-+        this.layout.furniture,
-+        this.seats,
-+        this.tileMap,
-+        this.blockedTiles,
-+      );
-+      ch.spot = pickSpot(ch, ch.leisure, spots, taken, this.seats);
++      const spots = leisureSpots(this.layout.furniture, this.tileMap, this.blockedTiles);
++      ch.spot = pickSpot(ch, ch.leisure, spots, taken);
 +    }
 +    if (ch.spot) return updateLeisure(ch, dt, this.tileMap, this.blockedTiles);
 +    if (ch.leisure !== 'sleep') return false;
@@ -431,7 +472,7 @@ index 1afd778..5f00700 100644
    update(dt: number): void {
      // Furniture animation cycling
      const prevFrame = Math.floor(this.furnitureAnimTimer / FURNITURE_ANIM_INTERVAL_SEC);
-@@ -1233,10 +1346,12 @@ export class OfficeState {
+@@ -1233,10 +1388,12 @@ export class OfficeState {
            this.blockedTiles,
          );
        } else {
@@ -447,7 +488,7 @@ index 1afd778..5f00700 100644
        }
  
        // Tick bubble timer for waiting bubbles
-@@ -1283,7 +1398,9 @@ export class OfficeState {
+@@ -1283,7 +1440,9 @@ export class OfficeState {
      const seats: Record<number, { palette: number; repeat: number; seatId: string | null }> = {};
      for (const ch of this.characters.values()) {
        if (ch.isSubagent) continue;
@@ -559,8 +600,21 @@ index ac77349..fa53c9e 100644
  
      // Headless agents (adopted, no terminal to focus) render translucent while
      // the "Display headless as ghosts" setting is on.
+diff --git a/webview-ui/src/office/layout/layoutSerializer.ts b/webview-ui/src/office/layout/layoutSerializer.ts
+index efe0783..0dd9b45 100644
+--- a/webview-ui/src/office/layout/layoutSerializer.ts
++++ b/webview-ui/src/office/layout/layoutSerializer.ts
+@@ -193,6 +193,8 @@ export function layoutToSeats(furniture: PlacedFurniture[]): Map<string, Seat> {
+   for (const item of furniture) {
+     const entry = getCatalogEntry(item.type);
+     if (!entry || entry.category !== 'chairs') continue;
++    // ProjectN: sofas are for time off (engine/leisure.ts), never a place to work.
++    if (item.type.startsWith('SOFA')) continue;
+ 
+     let seatCount = 0;
+     const bgRows = entry.backgroundTiles ?? 0;
 diff --git a/webview-ui/src/office/types.ts b/webview-ui/src/office/types.ts
-index 00f3f3d..b16d9c6 100644
+index 00f3f3d..984b4cf 100644
 --- a/webview-ui/src/office/types.ts
 +++ b/webview-ui/src/office/types.ts
 @@ -30,6 +30,8 @@ export const CharacterState = {
@@ -572,7 +626,7 @@ index 00f3f3d..b16d9c6 100644
  } as const;
  export type CharacterState = (typeof CharacterState)[keyof typeof CharacterState];
  
-@@ -56,6 +58,22 @@ export interface Seat {
+@@ -56,6 +58,20 @@ export interface Seat {
    assigned: boolean;
  }
  
@@ -588,14 +642,12 @@ index 00f3f3d..b16d9c6 100644
 +  dir: Direction;
 +  /** Where a character lies, in pixels. */
 +  bed?: { x: number; y: number };
-+  /** The chair seat a sofa spot is. */
-+  seatId?: string;
 +}
 +
  export interface FurnitureInstance {
    sprite: SpriteData;
    /** Pixel x (top-left) */
-@@ -247,6 +265,16 @@ export interface Character extends Blinker {
+@@ -247,6 +263,16 @@ export interface Character extends Blinker {
     *  (testHooks.getCharacters) to tell the greeter from agents. */
    isGreeter?: boolean;
  
