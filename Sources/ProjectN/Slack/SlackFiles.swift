@@ -126,6 +126,54 @@ enum SlackFiles {
         }
     }
 
+    /// When an agent hands work to another project (a coordinator delegating), the Slack files it got live in
+    /// *its* project, where the other agent can't read. Copies every `<from>/.slack-files/<stamp>/<name>` the text
+    /// mentions into `<to>/.slack-files/<stamp>/` and rewrites the paths. Unknown or missing files are left as is.
+    static func carry(_ text: String, from: Project, to: Project) -> String {
+        let src = URL(fileURLWithPath: from.path, isDirectory: true).appendingPathComponent(folderName, isDirectory: true)
+        let dst = URL(fileURLWithPath: to.path, isDirectory: true).appendingPathComponent(folderName, isDirectory: true)
+        guard src.standardizedFileURL.path != dst.standardizedFileURL.path else { return text }
+        let prefix = src.path + "/"
+        guard text.contains(prefix) else { return text }
+        let fm = FileManager.default
+        var out = text
+        var copied: [String: String] = [:]
+        var search = out.startIndex
+        while let r = out.range(of: prefix, range: search..<out.endIndex) {
+            search = r.upperBound
+            let rest = out[r.upperBound...]
+            guard let slash = rest.firstIndex(of: "/") else { continue }
+            let stamp = String(rest[..<slash])
+            guard !stamp.isEmpty, !stamp.contains("\n") else { continue }
+            let after = rest[rest.index(after: slash)...]
+            // Names may contain spaces: take the longest file in that folder the text continues with.
+            let names = (try? fm.contentsOfDirectory(atPath: src.appendingPathComponent(stamp).path)) ?? []
+            guard let name = names.filter({ after.hasPrefix($0) }).max(by: { $0.count < $1.count }) else { continue }
+            let oldPath = prefix + stamp + "/" + name
+            let newPath: String
+            if let done = copied[oldPath] {
+                newPath = done
+            } else {
+                let dir = dst.appendingPathComponent(stamp, isDirectory: true)
+                let dest = dir.appendingPathComponent(name)
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let ignore = dst.appendingPathComponent(".gitignore")
+                if !fm.fileExists(atPath: ignore.path) {
+                    try? "# Files sent to ProjectN agents from Slack\n*\n".write(to: ignore, atomically: true, encoding: .utf8)
+                }
+                if !fm.fileExists(atPath: dest.path) {
+                    guard (try? fm.copyItem(atPath: oldPath, toPath: dest.path)) != nil else { continue }
+                }
+                newPath = dest.path
+                copied[oldPath] = newPath
+            }
+            let end = out.index(r.lowerBound, offsetBy: oldPath.count)
+            out.replaceSubrange(r.lowerBound..<end, with: newPath)
+            search = out.index(r.lowerBound, offsetBy: newPath.count)
+        }
+        return out
+    }
+
     /// Appended to the instruction (empty without files).
     static func note(_ files: [SlackFile], hasText: Bool) -> String {
         guard !files.isEmpty else { return "" }

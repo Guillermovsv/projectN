@@ -501,7 +501,7 @@ extension AgentHarness {
                 reply("Add `context`: the agent doesn't see your conversation. Give the goal in the user's words, where the inputs live (Notion pages / databases with links, URLs, files), what's known or decided, and constraints.", true)
                 return
             }
-            let instruction = bare + "\n\n## Context from \(t.agentName)\n" + context + delegationBackground(for: t)
+            var instruction = bare + "\n\n## Context from \(t.agentName)\n" + context + delegationBackground(for: t)
             let rootID = t.rootTaskID ?? t.id
             let created = tasks.filter { $0.rootTaskID == rootID && $0.id != rootID }.count
             guard created < policy.maxTasksPerRequest else {
@@ -515,6 +515,10 @@ extension AgentHarness {
                 projectID = p.id
             } else if projectID == Store.coordinationProjectID {
                 reply("Pass `project`: you work outside the projects, so say which one this task is for (exact name from your list).", true); return
+            }
+            // Slack attachments sit in the delegator's project; the other agent can only read its own.
+            if projectID != t.projectID, let from = store?.project(t.projectID), let to = store?.project(projectID) {
+                instruction = SlackFiles.carry(instruction, from: from, to: to)
             }
             let deps = (a["depends_on"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
             var origin = t.origin
