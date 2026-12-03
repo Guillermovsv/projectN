@@ -315,7 +315,7 @@ private struct DeliveryDetail: View {
                     HStack(spacing: 10) {
                         if let p = agents.profile(t.agentID) { AgentAvatar(profile: p, size: 20) }
                         HStack(spacing: 6) {
-                            Text(t.agentName.trimmingCharacters(in: .whitespaces)).font(.callout.weight(.medium)).lineLimit(1)
+                            Text(t.displayName.trimmingCharacters(in: .whitespaces)).font(.callout.weight(.medium)).lineLimit(1)
                             Text("· " + stepLabel(t)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             if t.status != .completed { tag(t.status.label, t.status.isFinished ? .red : .green) }
                         }
@@ -827,7 +827,7 @@ private struct ForYouPanel: View {
     }
 
     private func logLine(_ t: AgentTask, index: Int, all: [AgentTask]) -> String {
-        let who = t.agentName.trimmingCharacters(in: .whitespaces)
+        let who = t.displayName.trimmingCharacters(in: .whitespaces)
         let ids = DeliveryInsights.findingIDs(inStep: t.instruction)
         let list = ids.isEmpty ? "" : " " + ids.joined(separator: ", ")
         let state = t.status.isFinished ? (t.status == .completed ? "" : " (\(t.status.label.lowercased()))") : " — working"
@@ -877,7 +877,7 @@ private struct ForYouPanel: View {
     private var usage: some View {
         var rows: [(String, Int, Int)] = []
         for t in delivery.tasks {
-            let name = t.agentName.trimmingCharacters(in: .whitespaces)
+            let name = t.displayName.trimmingCharacters(in: .whitespaces)
             let u = t.usage ?? TokenUsage()
             if let i = rows.firstIndex(where: { $0.0 == name }) {
                 rows[i].1 += u.outputTokens; rows[i].2 += u.cacheReadTokens

@@ -51,6 +51,15 @@ enum ApprovalPolicy {
     /// remote work and writes in your home folder through. Deleting, admin/system changes and secrets always ask.
     static func decide(tool: String, input: [String: Any], _ ctx: Context) -> ApprovalTier {
         let tier = classify(tool: tool, input: input, ctx)
+        if ctx.autonomy == .full {
+            // Full access never asks: it runs, or (a few things nobody can undo) it's refused and the agent moves on.
+            switch tier {
+            case .allow, .deny: return tier
+            case .orchestrator, .user:
+                if tool == "Bash", let why = FullAccess.refusal(input["command"] as? String ?? "", ctx) { return .deny(why) }
+                return .allow
+            }
+        }
         if ctx.autoMode {
             switch tier {
             case .orchestrator: return .allow
@@ -105,7 +114,7 @@ enum ApprovalPolicy {
         case "Edit", "Write", "MultiEdit", "NotebookEdit":
             guard ctx.permission.canWrite else { return .deny("\(roleLabel(ctx)) can't modify files. Give your findings as text instead.") }
             if let path, !inZone(path, ctx) { return zoneDenial(path, ctx) }
-            if let path, !inside(path, ctx) { return .user("Writes outside the project: \(path)" + (isProtected(path) || !inHome(path) ? " [protected]" : "")) }
+            if let path, !inside(path, ctx), !harmlessPath(absolute(path, ctx)) { return .user("Writes outside the project: \(path)" + protectedTag(path, ctx)) }
             if tool == "Write", let path, input["content"] as? String == "" { return .user("Deletes the contents of \(path)") }
             return ctx.permission == .askBeforeChanges ? .user("Edits \(path.map(relative(ctx)) ?? "a file")") : .allow
         case "Bash":
@@ -175,7 +184,11 @@ enum ApprovalPolicy {
         }
         // `cd dir && …`: later parts of the command run in that folder (relative paths are judged from there).
         var local = ctx
-        for segment in segments(trimmed) {
+        // `S=/tmp/x; echo … > $S/file`: plain assignments are filled in, so the path is judged for what it is.
+        var variables: [String: String] = [:]
+        for raw in segments(trimmed) {
+            let segment = expand(raw, variables)
+            noteAssignments(segment, &variables)
             let words = Shell.split(segment)
             if words.first == "cd", words.count >= 2, !words[1].hasPrefix("-") {
                 local.cwd = CommandFacts.resolve(words[1], local.cwd ?? ctx.projectPath)
@@ -343,6 +356,11 @@ enum ApprovalPolicy {
            ctx.ownBackground.contains(where: { pkillTargetsOnly(pattern, $0) }) {
             return .allow
         }
+        // Making the project's own scripts executable is project work.
+        if cmd == "chmod", ctx.permission.canWrite, ctx.workZone.isEmpty, let mode = args.first, ["+x", "u+x", "a+x", "755"].contains(mode) {
+            let files = args.dropFirst()
+            if !files.isEmpty, files.allSatisfy({ !$0.contains("$") && inside($0, ctx) }) { return .allow }
+        }
         if ["chmod", "chown", "chflags", "xattr", "launchctl", "crontab", "defaults", "security", "killall", "kill", "pkill", "shutdown", "reboot", "diskutil"].contains(cmd) {
             return .user("Changes system state: \(clipped)")
         }
@@ -366,19 +384,16 @@ enum ApprovalPolicy {
             let arg = a.split(separator: "=", maxSplits: 1).last.map(String.init) ?? a
             guard arg.hasPrefix("/") || arg.hasPrefix("~") || arg.contains("..") else { continue }
             guard looksLikePath(arg) else { continue }
-            guard !inside(arg, ctx) && !harmlessPath(arg) else { continue }
-            if isProtected(arg) { return .user("Touches a path outside the project: \(arg) [protected]") }
+            guard !inside(arg, ctx) && !harmlessPath(absolute(arg, ctx)) else { continue }
+            if isProtected(absolute(arg, ctx)) { return .user("Touches a path outside the project: \(arg) [protected]") }
             if reads && ctx.autonomy != .cautious { continue }
-            return .user("Touches a path outside the project: \(arg)" + (inHome(arg) ? "" : " [protected]"))
+            return .user("Touches a path outside the project: \(arg)" + protectedTag(arg, ctx))
         }
-        if segment.range(of: #"(^|[^<>&0-9])>{1,2}\s*([^\s&|;]+)"#, options: .regularExpression) != nil {
-            let targets = matches(#">{1,2}\s*([^\s&|;]+)"#, in: segment)
-            for t in targets where !t.hasPrefix("&") && !isDevice(t) {
-                if !ctx.workZone.isEmpty, !inZone(t, ctx) { return zoneDenial(t, ctx) }
-                if harmlessPath(t) { continue }
-                if !inside(t, ctx) { return .user("Writes outside the project: \(t)" + (isProtected(t) || !inHome(t) ? " [protected]" : "")) }
-                if !ctx.permission.canWrite { return .deny("\(roleLabel(ctx)) can't write files (redirect to \(t)).") }
-            }
+        for t in redirectTargets(segment) where !isDevice(t) {
+            if !ctx.workZone.isEmpty, !inZone(t, ctx) { return zoneDenial(t, ctx) }
+            if harmlessPath(absolute(t, ctx)) { continue }
+            if !inside(t, ctx) { return .user("Writes outside the project: \(t)" + protectedTag(t, ctx)) }
+            if !ctx.permission.canWrite { return .deny("\(roleLabel(ctx)) can't write files (redirect to \(t)).") }
         }
 
         // ── Routine ──────────────────────────────────────────────────────────────────
@@ -434,6 +449,73 @@ enum ApprovalPolicy {
         }
     }
 
+    /// The path a command means: relative ones are relative to where it runs, not to ProjectN's own folder.
+    static func absolute(_ path: String, _ ctx: Context) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        return expanded.hasPrefix("/") ? expanded : ((ctx.cwd ?? ctx.projectPath) as NSString).appendingPathComponent(expanded)
+    }
+
+    /// Marks secrets and system folders. A path built from an unknown variable isn't known to be one.
+    static func protectedTag(_ path: String, _ ctx: Context) -> String {
+        let p = absolute(path, ctx)
+        if isProtected(p) { return " [protected]" }
+        // Next to the project (its folder may be on another disk) isn't a system folder either.
+        let siblings = (PathGuard.canonical(ctx.projectPath) as NSString).deletingLastPathComponent
+        let near = siblings.count > 1 && PathGuard.canonical(p).hasPrefix(siblings + "/")
+        return path.contains("$") || inHome(p) || near ? "" : " [protected]"
+    }
+
+    /// Files a command redirects to (`> file`, `>> file`). A `>` inside quotes is text (`=>`, HTML, a regex).
+    static func redirectTargets(_ segment: String) -> [String] {
+        let chars = Array(segment)
+        var out: [String] = []
+        var quote: Character?
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if let q = quote { if c == q { quote = nil }; i += 1; continue }
+            if c == "\\" { i += 2; continue }
+            if c == "'" || c == "\"" { quote = c; i += 1; continue }
+            guard c == ">" else { i += 1; continue }
+            i += 1
+            while i < chars.count, chars[i] == ">" || chars[i] == "|" { i += 1 }
+            if i < chars.count, chars[i] == "&" || chars[i] == "(" { i += 1; continue }   // 2>&1, >(process)
+            while i < chars.count, chars[i] == " " { i += 1 }
+            var target = ""
+            while i < chars.count {
+                let d = chars[i]
+                if let q = quote { if d == q { quote = nil } else { target.append(d) }; i += 1; continue }
+                if d == "'" || d == "\"" { quote = d; i += 1; continue }
+                if d.isWhitespace || ";&|<>)".contains(d) { break }
+                target.append(d)
+                i += 1
+            }
+            if !target.isEmpty { out.append(target) }
+        }
+        return out
+    }
+
+    /// Remembers literal `NAME=value` assignments at the start of a command (or after `export`).
+    static func noteAssignments(_ segment: String, _ variables: inout [String: String]) {
+        for w in Shell.split(segment) {
+            if w == "export" { continue }
+            guard let eq = w.firstIndex(of: "="), w[..<eq].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }), eq != w.startIndex else { return }
+            let value = String(w[w.index(after: eq)...])
+            let name = String(w[..<eq])
+            if value.contains("$") || value.contains("`") { variables.removeValue(forKey: name) } else { variables[name] = value }
+        }
+    }
+
+    static func expand(_ segment: String, _ variables: [String: String]) -> String {
+        guard segment.contains("$"), !variables.isEmpty else { return segment }
+        var s = segment
+        for (k, v) in variables {
+            s = s.replacingOccurrences(of: "${\(k)}", with: v)
+            s = s.replacingOccurrences(of: "\\$\(k)(?![A-Za-z0-9_])", with: NSRegularExpression.escapedTemplate(for: v), options: .regularExpression)
+        }
+        return s
+    }
+
     static func isDevice(_ p: String) -> Bool { p.hasPrefix("/dev/") }
 
     /// Secrets and credentials outside the project: reading or writing them always asks you.
@@ -479,11 +561,6 @@ enum ApprovalPolicy {
         return r.count > 160 ? String(r.prefix(160)) + "…" : r
     }
 
-    private static func matches(_ pattern: String, in s: String) -> [String] {
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let ns = s as NSString
-        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }
-    }
 }
 
 /// Hides secrets (tokens, passwords, Authorization headers, base64 credentials) in text shown in Slack, ProjectN

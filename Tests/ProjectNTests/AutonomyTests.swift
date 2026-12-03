@@ -157,7 +157,9 @@ struct AutonomyTests {
         #expect(child.depth == 1 && child.rootTaskID == pm.id && child.origin.delegatedBy == "Project Manager")
         #expect(child.origin.slackThreadTS == "2.1")
         #expect(r1.count == 2 && r1[1].contains("\"all_finished\":true") && r1[1].contains("RESULT-new"))
-        try await waitUntil { env.posts.texts(thread: "2.1").contains { $0.contains("↳ *Project Manager* delegó a *Developer*") } }
+        // One status message for the request: edited, not a new post per step.
+        try await waitUntil { env.posts.edits.contains { $0.contains("✅ *Developer*: terminado") } }
+        #expect(env.posts.texts(thread: "2.1").filter { $0.contains("Developer") }.isEmpty)
 
         // The developer's session has only `ask` (it can't delegate).
         let (devTools, _) = await mcp([], task: child.id, env: env)
@@ -506,6 +508,7 @@ struct AutonomyTests {
         env.slack.signedSender = { ch, who, text in said.append((ch, who, text)) }
         var dev = AgentProfile(name: "Developer", role: "Developer", model: "claude-opus-5-5", instructions: "Code.")
         dev.permission = .editProject; dev.allProjects = true
+        dev.ownSlackChannel = true
         env.harness.saveProfile(dev)
 
         env.slack.syncAgentChannels()
@@ -655,7 +658,6 @@ struct AutonomyTests {
         let launches = (try? FileManager.default.contentsOfDirectory(atPath: TestHome.url.appendingPathComponent("fake").path))?
             .filter { $0.hasPrefix("args-\(first.sessionID ?? "")") } ?? []
         #expect(launches == ["args-\(first.sessionID ?? "")-new"])   // launched exactly once
-        try await waitUntil { env.posts.items.contains { $0.text.contains("sigue en *Demo* (misma sesión)") } }
 
         // The approval hook follows the session to the new task.
         let token = try #require(env.harness.tokenOfTask[second.id])

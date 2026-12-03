@@ -66,7 +66,11 @@ final class SlackConnector: ObservableObject {
     /// Recent routing decisions, newest first (for the settings screen).
     @Published private(set) var activity: [String] = []
 
-    private weak var harness: AgentHarness?
+    private(set) weak var harness: AgentHarness?
+    /// The status message of each request (SlackStatusBoard), and the last thing each running task said.
+    var boards: [UUID: SlackStatusBoard] = [:]
+    var boardProgress: [UUID: String] = [:]
+    var boardInterval: TimeInterval = 3
     private weak var store: Store?
     private var bots: [String: SlackBot] = [:]
     private var seen = SeenEvents()
@@ -444,12 +448,12 @@ final class SlackConnector: ObservableObject {
         switch harness.submit(req) {
         case .success(let t) where existing.contains(t.id):
             // Went into the session that's already working on this conversation.
-            log("Message for \(t.agentName)'s running session")
-            post(channel, threadTS, "📨 *\(t.agentName)* ya está trabajando en *\(project.name)*: le pasé tu mensaje y lo tendrá en cuenta.", bot: bot, as: t.agentID)
+            log("Message for \(t.displayName)'s running session")
+            post(channel, threadTS, "📨 *\(t.displayName)* ya está trabajando en *\(project.name)*: le pasé tu mensaje y lo tendrá en cuenta.", bot: bot, as: t.agentID)
         case .success(let t):
-            log("Queued \(t.agentName) → \(project.name)")
+            log("Queued \(t.displayName) → \(project.name)")
             if t.status == .queued, settings.notifyOnStart {
-                post(channel, threadTS, "🕓 En cola: *\(t.agentName)* empezará en *\(project.name)* cuando haya capacidad.", bot: bot)
+                post(channel, threadTS, "🕓 En cola: *\(t.displayName)* empezará en *\(project.name)* cuando haya capacidad.", bot: bot)
             }
         case .failure(let e):
             log("Rejected: \(e)")
@@ -472,7 +476,7 @@ final class SlackConnector: ObservableObject {
         // A scheduled task that reports to Slack opens its own message when it starts.
         if t.origin.kind == .schedule, let channel = t.origin.slackChannel, t.origin.slackThreadTS == nil {
             guard case .started = event, bots[bot]?.isConnected == true else { return }
-            let text = "🗓 *\(t.agentName)* — tarea programada *\(t.origin.scheduleName ?? "")* en *\(t.projectName)*:\n> \(Self.firstLine(t.instruction))"
+            let text = "🗓 *\(t.displayName)* — tarea programada *\(t.origin.scheduleName ?? "")* en *\(t.projectName)*:\n> \(Self.firstLine(t.instruction))"
             Task {
                 // The target may be a member ID: posting to it opens the DM; remember the DM channel it returns.
                 if let (ch, ts) = await sendReturningChannel(channel, nil, text, bot: bot, as: t.agentID) {
@@ -486,40 +490,35 @@ final class SlackConnector: ObservableObject {
         switch event {
         case .started:
             guard settings.notifyOnStart, t.origin.automatic != true else { return }
-            if delegated {
-                post(channel, thread, "↳ *\(t.origin.delegatedBy ?? "Un agente")* delegó a *\(t.agentName)* (\(t.projectName)): \(Self.firstLine(t.instruction))", bot: bot, as: t.agentID)
-                return
-            }
-            let label = ModelCatalog.shared.claude.models.first { $0.id == t.model }?.label ?? t.model
-            if t.continuedSession == true {
-                post(channel, thread, "▶️ *\(t.agentName)* sigue en *\(t.projectName)* (misma sesión)", bot: bot, as: t.agentID)
-                return
-            }
-            let session = t.resumedFromTaskID == nil ? "sesión nueva" : "sesión reanudada"
-            post(channel, thread, "▶️ *\(t.agentName)* trabajando en *\(t.projectName)* — \(session) · \(label)\(t.effort.map { " · effort \($0)" } ?? "") · \(t.permission.label)", bot: bot, as: t.agentID)
+            refreshBoard(t, open: true)
+        case .restarted:
+            refreshBoard(t)
         case .approvalNeeded:
             // Posted as a request with Aprobar / Rechazar buttons (requestCreated); ProjectN answers the terminal.
             return
         case .planProposed(let plan):
             guard settings.notifyApprovals else { return }
-            postLong(channel, thread, "📝 *\(t.agentName)* propone este plan (espera tu aprobación en ProjectN):\n\n" + SlackRouter.toSlack(plan), bot: bot, as: t.agentID)
+            postLong(channel, thread, "📝 *\(t.displayName)* propone este plan (espera tu aprobación en ProjectN):\n\n" + SlackRouter.toSlack(plan), bot: bot, as: t.agentID)
         case .finished:
             if delegated {
                 let answer = (t.result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if t.status == .completed, settings.postDelegatedResults, !answer.isEmpty {
                     // The coordinator's reply is its own summary: the agent's answer itself, links and all, goes here.
                     postLong(channel, thread, Self.delegatedResultText(t), bot: bot, as: t.agentID)
-                } else if settings.notifyOnStart || t.usageLimit == true || (t.status != .completed && settings.notifyErrors) {
-                    let icon = t.status == .completed ? "✓" : t.usageLimit == true ? "⏳" : "✗"
-                    post(channel, thread, "↳ \(icon) *\(t.agentName)* — \(t.status.label)\(t.error.map { ": \(Self.firstLine($0))" } ?? "")", bot: bot, as: t.agentID)
+                } else if t.status != .completed, settings.notifyErrors || t.usageLimit == true {
+                    let icon = t.usageLimit == true ? "⏳" : "✗"
+                    post(channel, thread, "↳ \(icon) *\(t.displayName)* — \(t.status.label)\(t.error.map { ": \(Self.firstLine($0))" } ?? "")", bot: bot, as: t.agentID)
                 }
                 harness?.markDelivered(t.id)
             } else {
                 deliver(t)
             }
+            refreshBoard(t)
         case .requestCreated(let r):
+            refreshBoard(t)
             requestCreated(r, task: t, channel: channel, thread: thread, bot: bot)
         case .requestResolved(let r):
+            refreshBoard(t)
             requestResolved(r, channel: channel, thread: thread, bot: bot)
         case .requestReminder(let r, let minutes):
             requestReminder(r, minutes: minutes, task: t, channel: channel, thread: thread, bot: bot)
@@ -527,6 +526,11 @@ final class SlackConnector: ObservableObject {
             post(channel, thread, Self.stallText(s, agent: t.agentName), bot: bot, as: t.agentID)
         case .progress(let text):
             guard settings.notifyProgress else { return }
+            if settings.notifyOnStart, t.origin.kind != .schedule {
+                boardProgress[t.id] = text
+                refreshBoard(t)
+                return
+            }
             post(channel, thread, Self.progressText(text, agent: t.agentName, delegated: delegated), bot: bot, as: t.agentID)
         }
     }
@@ -572,7 +576,7 @@ final class SlackConnector: ObservableObject {
 
     /// "↳ ✓ *Agent* (Project):" followed by the whole answer.
     static func delegatedResultText(_ t: AgentTask) -> String {
-        var s = "↳ ✓ *\(t.agentName)* (\(t.projectName)):\n\n" + SlackRouter.toSlack(t.result ?? "")
+        var s = "↳ ✓ *\(t.displayName)* (\(t.projectName)):\n\n" + SlackRouter.toSlack(t.result ?? "")
         if let e = t.error { s += "\n⚠️ \(e)" }
         return s
     }
@@ -598,7 +602,7 @@ final class SlackConnector: ObservableObject {
             let text: String
             switch r.kind {
             case .approval:
-                text = "🔐 *\(t.agentName)* necesita tu aprobación:\n```\(r.summary)```\n_\(r.reason)_\n(o responde *aprobar* / *rechazar* \(replyHere))"
+                text = "🔐 *\(t.displayName)* necesita tu aprobación:\n```\(r.summary)```\n_\(r.reason)_\n(o responde *aprobar* / *rechazar* \(replyHere))"
                 Task {
                     if let ts = await send(channel, thread, text, blocks: Self.approvalBlocks(text, requestID: r.id), bot: bot, as: t.agentID) {
                         requestMessages[r.id] = (channel, ts, bot)
@@ -611,23 +615,23 @@ final class SlackConnector: ObservableObject {
                     : SlackRouter.toSlack(r.summary)
                 let hint = qs.count > 1 ? "Responde \(replyHere) — puedes contestar por número (p. ej. “1: sí, 2: la opción B”)."
                                         : "Responde \(replyHere)."
-                text = "❓ *\(t.agentName)* tiene una pregunta\n\n\(body)\n\n_\(hint)_"
-                let blocks: [[String: Any]] = [["type": "section", "text": ["type": "mrkdwn", "text": "❓ *\(t.agentName)* tiene una pregunta"]]]
+                text = "❓ *\(t.displayName)* tiene una pregunta\n\n\(body)\n\n_\(hint)_"
+                let blocks: [[String: Any]] = [["type": "section", "text": ["type": "mrkdwn", "text": "❓ *\(t.displayName)* tiene una pregunta"]]]
                     + SlackRouter.sections(body)
                     + [["type": "context", "elements": [["type": "mrkdwn", "text": hint]]]]
                 Task { if let ts = await send(channel, thread, text, blocks: blocks, bot: bot, as: t.agentID) { requestMessages[r.id] = (channel, ts, bot) } }
             }
-            log("Waiting on you: \(t.agentName) — \(r.summary)")
+            log("Waiting on you: \(t.displayName) — \(r.summary)")
         case .orchestrator:
             guard settings.notifyApprovals else { return }
-            post(channel, thread, "🤖 *\(t.agentName)* consulta a *\(t.origin.delegatedBy ?? "su coordinador")*: `\(ApprovalPolicy.clip(r.summary))`", bot: bot, as: t.agentID)
+            post(channel, thread, "🤖 *\(t.displayName)* consulta a *\(t.origin.delegatedBy ?? "su coordinador")*: `\(ApprovalPolicy.clip(r.summary))`", bot: bot, as: t.agentID)
         }
     }
 
     /// Still unanswered: posted again (with buttons) at the bottom of the conversation, where you'll see it.
     private func requestReminder(_ r: AgentRequest, minutes: Int, task t: AgentTask, channel: String, thread: String, bot: String) {
         let what = r.kind == .approval ? "tu aprobación" : "tu respuesta"
-        let text = "⏰ *\(t.agentName)* sigue esperando \(what) desde hace \(minutes) min — está detenido hasta que contestes:\n```\(r.summary)```"
+        let text = "⏰ *\(t.displayName)* sigue esperando \(what) desde hace \(minutes) min — está detenido hasta que contestes:\n```\(r.summary)```"
             + (r.kind == .approval ? "\n(o responde *aprobar* / *rechazar* \(replyHere))" : "\n_Responde \(replyHere)._")
         let old = requestMessages[r.id]
         Task {
@@ -698,7 +702,7 @@ final class SlackConnector: ObservableObject {
         case .completed:
             let (rawBody, questions) = SlackRouter.splitQuestions(t.result ?? "")
             let body = rawBody.isEmpty && questions.isEmpty ? "_(sin texto en la respuesta)_" : SlackRouter.toSlack(rawBody)
-            let signature = "\(t.agentName) · \(t.projectName)\(footer.isEmpty ? "" : " · " + footer.joined(separator: " · "))"
+            let signature = "\(t.displayName) · \(t.projectName)\(footer.isEmpty ? "" : " · " + footer.joined(separator: " · "))"
             let questionText = questions.isEmpty ? "" : "❓ *Preguntas para ti*\n" + SlackRouter.numberedQuestions(questions)
             let hint = "Responde \(replyHere)" + (questions.count > 1 ? " — puedes contestar por número." : ".")
             var blocks = SlackRouter.sections(body)
@@ -721,7 +725,7 @@ final class SlackConnector: ObservableObject {
         case .cancelled, .failed, .timedOut, .interrupted:
             guard settings.notifyErrors || t.usageLimit == true else { break }
             let icon = t.status == .interrupted ? "⚠️" : t.usageLimit == true ? "⏳" : "❌"
-            post(channel, thread, "\(icon) *\(t.agentName)* — \(t.status.label): \(t.error ?? "sin detalles")\(notes)"
+            post(channel, thread, "\(icon) *\(t.displayName)* — \(t.status.label): \(t.error ?? "sin detalles")\(notes)"
                  + (t.status == .interrupted ? "\nVuelve a enviar la instrucción para empezar de nuevo." : ""), bot: bot, as: t.agentID)
         default:
             return
@@ -746,7 +750,7 @@ final class SlackConnector: ObservableObject {
         }
     }
 
-    private func post(_ channel: String, _ thread: String?, _ text: String, bot: String, as agent: UUID? = nil) {
+    func post(_ channel: String, _ thread: String?, _ text: String, bot: String, as agent: UUID? = nil) {
         // In an agent's channel, everything is said by that agent.
         Task { await send(channel, thread, text, bot: bot, as: agent ?? agentForChannel(channel)?.id) }
     }
@@ -761,7 +765,7 @@ final class SlackConnector: ObservableObject {
     var fileFetcher: SlackFiles.Fetch?
 
     @discardableResult
-    private func send(_ channel: String, _ thread: String?, _ text: String, blocks: [[String: Any]]? = nil,
+    func send(_ channel: String, _ thread: String?, _ text: String, blocks: [[String: Any]]? = nil,
                       bot: String, as agent: UUID? = nil) async -> String? {
         await sendReturningChannel(channel, thread, text, blocks: blocks, bot: bot, as: agent)?.ts
     }
@@ -793,7 +797,7 @@ final class SlackConnector: ObservableObject {
         }
     }
 
-    private func update(_ channel: String, _ ts: String, _ text: String, bot: String) async {
+    func update(_ channel: String, _ ts: String, _ text: String, bot: String) async {
         if let updater { await updater(channel, ts, text); return }
         guard let token = (bots[bot] ?? bots[SlackBot.mainKey])?.botToken else { return }
         do { try await SlackAPI(token: token).update(channel: channel, ts: ts, text: text, blocks: [["type": "section", "text": ["type": "mrkdwn", "text": text]]]) }
@@ -825,16 +829,39 @@ final class SlackConnector: ObservableObject {
 
     private var syncing = false
 
-    /// Every enabled agent gets a private channel named after it (created once, renamed when the agent is),
-    /// and every authorized user is invited.
+    /// The coordinator whose channel everything goes through.
+    var mainAgent: AgentProfile? {
+        let all = (harness?.profiles ?? []).filter { $0.enabled && $0.canDelegate }
+        return all.first { $0.slackChannelID != nil && $0.worksOutsideProjects } ?? all.first { $0.slackChannelID != nil } ?? all.first
+    }
+
+    /// Keeps only the coordinator's channel: the other agents' are archived (their history stays in Slack) and what
+    /// they run on a daily or weekly schedule is reported in the coordinator's.
+    func useOneChannel() {
+        guard let harness, let main = mainAgent else { return }
+        for var p in harness.profiles {
+            p.ownSlackChannel = p.id == main.id
+            for i in p.schedules.indices where p.schedules[i].frequency != .hourly {
+                let target = p.schedules[i].slackTarget.trimmingCharacters(in: .whitespaces).lowercased()
+                if target.isEmpty || target == "agent" { p.schedules[i].slackTarget = "main" }
+            }
+            harness.saveProfile(p)
+        }
+        AuditLog.record("slack.one_channel", ["agent": main.name])
+    }
+
+    /// Agents with their own channel on get a private one named after them (created once, renamed when the agent is),
+    /// with every authorized user invited. With it off, a channel they had is archived.
     func syncAgentChannels() {
         // Connected implies Slack is enabled.
         guard bots[SlackBot.mainKey]?.isConnected == true, !syncing, let harness else { return }
         syncing = true
-        let agents = harness.profiles.filter(\.enabled)
+        let agents = harness.profiles.filter { $0.enabled && $0.ownSlackChannel }
+        let retired = harness.profiles.filter { !$0.ownSlackChannel && $0.slackChannelID != nil }
         let users = settings.authorizedUsers
         Task {
             defer { syncing = false }
+            for p in retired { await archiveChannel(of: p) }
             for p in agents {
                 let wanted = SlackRouter.channelName(for: p.name)
                 do {
@@ -843,7 +870,8 @@ final class SlackConnector: ObservableObject {
                     if channelID == nil {
                         (channelID, name) = try await createChannel(wanted)
                         AuditLog.record("slack.channel_created", ["agent": p.name, "channel": name ?? wanted])
-                    } else if name != wanted, let id = channelID {
+                    } else if let current = name, current != wanted, !current.hasPrefix(wanted + "-agente"), let id = channelID {
+                        // ("-agente": the plain name was taken when it was created; asking again fails every time.)
                         let r = try await api("conversations.rename", ["channel": id, "name": wanted])
                         name = ((r["channel"] as? [String: Any])?["name"] as? String) ?? wanted
                         AuditLog.record("slack.channel_renamed", ["agent": p.name, "channel": name ?? wanted])
@@ -868,6 +896,25 @@ final class SlackConnector: ObservableObject {
                 }
             }
         }
+    }
+
+    private func archiveChannel(of p: AgentProfile) async {
+        guard let id = p.slackChannelID else { return }
+        do {
+            _ = try await api("conversations.archive", ["channel": id])
+        } catch let e as SlackAPI.APIError where ["already_archived", "channel_not_found", "not_in_channel"].contains(where: e.message.contains) {
+            // Archived or deleted in Slack: nothing left to do.
+        } catch {
+            channelErrors[p.id] = "\(error)"
+            AuditLog.record("slack.channel_error", ["agent": p.name, "error": "\(error)"])
+            return
+        }
+        AuditLog.record("slack.channel_archived", ["agent": p.name, "channel": p.slackChannelName ?? id])
+        channelErrors[p.id] = nil
+        guard var fresh = harness?.profile(p.id), !fresh.ownSlackChannel else { return }
+        fresh.slackChannelID = nil
+        fresh.slackChannelName = nil
+        harness?.replaceProfileQuietly(fresh)
     }
 
     /// Creates a private channel; if the name is taken, tries "<name>-agente", then a numbered one.

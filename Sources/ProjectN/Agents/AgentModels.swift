@@ -17,21 +17,38 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable {
 
 /// The CLI that actually runs the session. Each maps to an existing ProjectN pane tool.
 enum AgentRuntime: String, Codable, CaseIterable, Identifiable {
-    case claudeCode, codexCLI
+    case claudeCode, codexCLI, cursorCLI
     var id: String { rawValue }
     var label: String {
         switch self {
         case .claudeCode: return "Claude Code"
         case .codexCLI: return "Codex CLI"
+        case .cursorCLI: return "Cursor CLI"
         }
     }
-    var tool: Tool { self == .claudeCode ? .claude : .codex }
+    var tool: Tool {
+        switch self {
+        case .claudeCode: return .claude
+        case .codexCLI: return .codex
+        case .cursorCLI: return .cursor
+        }
+    }
+
+    /// "claude", "codex", "cursor" (as a coordinator names them), or the full label.
+    static func named(_ s: String) -> AgentRuntime? {
+        let n = s.lowercased()
+        return allCases.first { $0.tool.rawValue == n || $0.label.lowercased() == n }
+    }
+
+    /// Cursor runs one prompt and exits: no follow-ups typed into it, no ProjectN tools, no approval hook.
+    var isOneShot: Bool { self == .cursorCLI }
     /// Providers each runtime can talk to. "Other" means a compatible endpoint configured in the CLI itself
     /// (e.g. ANTHROPIC_BASE_URL / a Codex model_provider), so the model list comes from that CLI.
     var providers: [AgentProvider] {
         switch self {
         case .claudeCode: return [.anthropic, .other]
         case .codexCLI: return [.openai, .other]
+        case .cursorCLI: return [.other]
         }
     }
     static func defaultRuntime(for provider: AgentProvider) -> AgentRuntime {
@@ -78,6 +95,8 @@ enum AgentPermission: String, Codable, CaseIterable, Identifiable {
         case (.claudeCode, .editProject): return "acceptEdits"
         case (.codexCLI, .readOnly), (.codexCLI, .askBeforeChanges): return "read-only"
         case (.codexCLI, .editProject): return "workspace"
+        case (.cursorCLI, .readOnly), (.cursorCLI, .askBeforeChanges): return "ask"
+        case (.cursorCLI, .editProject): return "force"
         }
     }
 }
@@ -93,6 +112,8 @@ enum AgentAutonomy: String, Codable, CaseIterable, Identifiable {
     /// Also publishes, sends data, works on remote systems and writes in your home folder on its own. Only deleting,
     /// administrator / system changes and secret files ask you.
     case high
+    /// Never asks: everything its access level allows runs; a few irreversible things are refused (FullAccess).
+    case full
 
     var id: String { rawValue }
     var label: String {
@@ -100,6 +121,7 @@ enum AgentAutonomy: String, Codable, CaseIterable, Identifiable {
         case .cautious: return "Cautious"
         case .balanced: return "Balanced"
         case .high: return "High"
+        case .full: return "Full access"
         }
     }
     var detail: String {
@@ -107,6 +129,7 @@ enum AgentAutonomy: String, Codable, CaseIterable, Identifiable {
         case .cautious: return "Asks about anything outside routine project work."
         case .balanced: return "Works on its own. Asks before deleting, publishing or sending, remote systems and writing outside the project."
         case .high: return "Also publishes, sends and works outside the project on its own. Only deleting, admin/system changes and secret files ask."
+        case .full: return "Never asks for permission: also deletes, publishes and changes things on its own. Deleting outside the project and administrator commands are refused, without asking."
         }
     }
     static let autoModeDetail = "Auto mode: does everything on its own and never stops to ask questions. Only deleting, admin/system changes and secret files ask."
@@ -219,6 +242,14 @@ struct AgentProfile: Codable, Identifiable, Hashable {
     /// Folders inside the project (relative, e.g. ".agentes", ".worktrees") where this agent may write.
     /// Empty = the whole project (as before). Enforced by the approval hook: writes elsewhere are refused.
     var workZone: [String] = []
+    /// How many tasks it may work on at once in the *same* project. The second one onwards works in its own copy
+    /// of the project (a git worktree with its own branch), so they don't step on each other.
+    var copiesPerProject: Int = 1
+    /// CLI (and model) it switches to when its own reaches the account's usage limit; nil = the task stops.
+    var fallbackRuntime: AgentRuntime?
+    var fallbackModel: String = ""
+    /// Has its own Slack channel. Off: it's reached through the coordinator, in the coordinator's channel.
+    var ownSlackChannel: Bool = false
 
     /// The emoji actually used in Slack.
     var slackEmoji: String {
@@ -313,6 +344,11 @@ struct AgentProfile: Codable, Identifiable, Hashable {
         slackChannelID = try? c.decode(String.self, forKey: .slackChannelID)
         slackChannelName = try? c.decode(String.self, forKey: .slackChannelName)
         workZone = (try? c.decode([String].self, forKey: .workZone)) ?? []
+        copiesPerProject = max(1, (try? c.decode(Int.self, forKey: .copiesPerProject)) ?? 1)
+        fallbackRuntime = try? c.decode(AgentRuntime.self, forKey: .fallbackRuntime)
+        fallbackModel = (try? c.decode(String.self, forKey: .fallbackModel)) ?? ""
+        // Agents that already have a channel keep it; coordinators always had one.
+        ownSlackChannel = (try? c.decode(Bool.self, forKey: .ownSlackChannel)) ?? (slackChannelID != nil || canDelegate)
     }
 
     /// The coordinator of the default agent pack (AgentStarterPack).
@@ -324,6 +360,7 @@ struct AgentProfile: Codable, Identifiable, Hashable {
             instructions: AgentProfile.projectManagerInstructions)
         p.permission = .readOnly
         p.canDelegate = true
+        p.ownSlackChannel = true
         p.worksOutsideProjects = true
         p.sessionPolicy = .perProject
         p.allProjects = true
@@ -464,6 +501,17 @@ struct AgentTask: Codable, Identifiable, Hashable {
     /// Started by the automatic delivery cycle (fix / retest / verify): its result isn't handed back to the
     /// coordinator one by one; the cycle reports when it ends.
     var cycleStep: DeliveryCycle.Step?
+    /// Independent of what the agent is already doing in the project: may start in its own copy.
+    var parallel: Bool?
+    /// Working in a copy of the project: which one (2, 3…), its folder and its branch.
+    var copy: Int?
+    var worktree: String?
+    var branch: String?
+    /// Times ProjectN started it over (its CLI hit the usage limit, or the session hung).
+    var restarts: Int?
+
+    /// "Developer #2" for a copy.
+    var displayName: String { copy.map { "\(agentName) #\($0)" } ?? agentName }
     var duration: TimeInterval? { startedAt.map { (finishedAt ?? Date()).timeIntervalSince($0) } }
 }
 
@@ -481,6 +529,12 @@ struct AgentTaskRequest {
     var freshSession = false
     /// Tasks that must finish (completed) before this one starts.
     var dependsOn: [UUID] = []
+    /// Independent work: don't wait for what this agent is doing in the project (see AgentTask.parallel).
+    var parallel = false
+    /// Overrides for this task only (nil = the agent's own settings).
+    var runtime: AgentRuntime?
+    var model: String?
+    var effort: String?
 }
 
 /// What a coordinating agent (e.g. the Project Manager) can do. `AgentHarness` implements it; agents with
@@ -558,6 +612,7 @@ struct AgentPolicy: Codable, Equatable {
     var perProjectSessionsMigrated = false
     /// Second migration: "resume only when asked" → per project, orchestrators off Haiku, PM instructions.
     var autonomyMigrated = false
+    var copiesMigrated = false
     /// An idle session's process is stopped after this many minutes (it resumes on the next message).
     var idleCloseMinutes = 30
     /// At most this many idle session processes per agent stay running.
@@ -582,6 +637,7 @@ struct AgentPolicy: Codable, Equatable {
         maxSessionContextK = max(40, (try? c.decode(Int.self, forKey: .maxSessionContextK)) ?? d.maxSessionContextK)
         perProjectSessionsMigrated = (try? c.decode(Bool.self, forKey: .perProjectSessionsMigrated)) ?? false
         autonomyMigrated = (try? c.decode(Bool.self, forKey: .autonomyMigrated)) ?? false
+        copiesMigrated = (try? c.decode(Bool.self, forKey: .copiesMigrated)) ?? false
         idleCloseMinutes = max(5, (try? c.decode(Int.self, forKey: .idleCloseMinutes)) ?? d.idleCloseMinutes)
         maxIdleSessionsPerAgent = max(1, (try? c.decode(Int.self, forKey: .maxIdleSessionsPerAgent)) ?? d.maxIdleSessionsPerAgent)
         allowProjectCreation = (try? c.decode(Bool.self, forKey: .allowProjectCreation)) ?? d.allowProjectCreation

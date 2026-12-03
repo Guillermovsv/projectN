@@ -48,6 +48,9 @@ final class ModelCatalog: ObservableObject {
             }
             return Listing(models: models, source: models.isEmpty ? .none : .codexCache,
                            error: models.isEmpty ? "Codex hasn't cached its model list yet. Open a Codex pane once." : nil)
+        case .cursorCLI:
+            let models = LaunchCatalog.cursorModels(settings: settings).map { Model(id: $0.value, label: $0.label, efforts: []) }
+            return Listing(models: models, source: .builtIn)
         }
     }
 
@@ -174,6 +177,7 @@ extension ModelCatalog {
         let requested = profile.runtime == .claudeCode ? LaunchCatalog.normalizeClaudeModel(profile.model) : profile.model
         guard !requested.isEmpty else { return .failure(.modelUnavailable(model: "(none)", available: listing.models.map(\.id))) }
         var res = ModelResolution(model: requested, effort: profile.effort)
+        if profile.runtime == .cursorCLI { return .success(ModelResolution(model: requested, effort: nil)) }
         if profile.provider == .other {
             // A compatible endpoint configured in the CLI itself: its models aren't in the vendor's list.
             res.notes.append("Model \(requested) is served by a custom provider and wasn't verified.")

@@ -62,6 +62,9 @@ enum Launcher {
             if case .cursorResume(let id) = mode { parts += ["--resume", id] }
             parts += LaunchCatalog.cursorArgs(options)
             parts += Shell.split(settings.cursorExtraArgs)
+            parts += extraArgs
+            // Agent task: one prompt, its answer on stdout, then it exits.
+            if let prompt, !prompt.isEmpty { parts += ["-p", prompt] }
         case .terminal:
             break
         }
@@ -80,7 +83,10 @@ enum Launcher {
             // then drop into a login shell in the same folder when the tool exits.
             // Agent panes: record the tool's exit code so the harness can tell a crash from a finished turn.
             let marker = exitMarker.map { "; __pn_rc=$?; echo $__pn_rc > \(Shell.quote($0.path))" } ?? ""
-            let script = "\(commandLine)\(marker); echo; echo \"[\(tool.label) exited — you're in a shell now]\"; exec \(Shell.quote(shell)) -l -i"
+            // A one-shot run's answer is what it prints: kept in a file for the harness, then shown in the terminal.
+            let output = tool == .cursor && prompt?.isEmpty == false ? exitMarker.map(AgentStore.answerFile) : nil
+            let run = output.map { "\(commandLine) > \(Shell.quote($0.path))\(marker); cat \(Shell.quote($0.path))" } ?? "\(commandLine)\(marker)"
+            let script = "\(run); echo; echo \"[\(tool.label) exited — you're in a shell now]\"; exec \(Shell.quote(shell)) -l -i"
             args = [fast == nil ? "-l" : "-f", "-i", "-c", script]
         }
 

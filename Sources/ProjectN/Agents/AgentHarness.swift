@@ -19,6 +19,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         case stalled(Stall)
         /// A short update the agent wrote while working ("Voy a…", "Ya tengo…"): it isn't stuck, it's busy.
         case progress(String)
+        /// ProjectN started it over (why): another CLI, or a session that hung.
+        case restarted(String)
     }
 
     /// What the stall watch did about a task that went quiet.
@@ -93,6 +95,11 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     var transcriptSize: [UUID: UInt64] = [:]
     /// Where each running task's transcript was parsed up to (so a read only parses what was appended).
     var transcriptCursors: [UUID: TranscriptReader.Cursor] = [:]
+    /// Copies of a project being made for a queued task, and since when.
+    var preparingCopies: [UUID: Date] = [:]
+    var lastCopyTidy = Date.distantPast
+    /// Tests replace it: the Mac is short on memory.
+    var memoryIsShort: () -> Bool = { MemoryPressure.isHigh }
     /// Right after ProjectN interrupts a stuck turn, that aborted turn isn't the end of the task.
     var recoveringUntil: [UUID: Date] = [:]
     /// No progress for this long → you're told. Then it's interrupted and asked to continue; then it's stopped.
@@ -141,12 +148,24 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                 changed = true
                 AuditLog.record("agents.migrated", ["to": "per-project sessions, autonomy"])
             }
+            // The developer may take a second, independent task in the same project (in its own copy).
+            if !policy.copiesMigrated {
+                for i in saved.indices where saved[i].permission == .editProject && !saved[i].canDelegate {
+                    let words = (saved[i].role + " " + saved[i].name).folded.split { !$0.isLetter }
+                    if words.contains(where: { ["developer", "desarrollador", "desarrolladora", "dev"].contains($0) }) {
+                        saved[i].copiesPerProject = max(2, saved[i].copiesPerProject)
+                    }
+                }
+                policy.copiesMigrated = true
+                changed = true
+            }
             if changed { AgentStore.saveProfiles(saved, policy: policy) }
             profiles = saved
         } else {
             // Fresh install: no agents yet. The Agents view offers the default pack (PM, Developer, QA, Verificador).
             policy.perProjectSessionsMigrated = true
             policy.autonomyMigrated = true
+            policy.copiesMigrated = true
             policy.starterPackOffered = true
             profiles = []
             AgentStore.saveProfiles([], policy: policy)
@@ -304,8 +323,13 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     @discardableResult
     func submit(_ incoming: AgentTaskRequest) -> Result<AgentTask, AgentHarnessError> {
         guard let store else { return .failure(.invalidRuntime("ProjectN isn't ready yet.")) }
-        guard let profile = profile(incoming.agentID) else { return fail(.agentNotFound, incoming) }
-        guard profile.enabled else { return fail(.agentDisabled(profile.name), incoming) }
+        guard let own = profile(incoming.agentID) else { return fail(.agentNotFound, incoming) }
+        guard own.enabled else { return fail(.agentDisabled(own.name), incoming) }
+        // The CLI / model chosen for this task; continuing a task keeps the ones it ran on.
+        let earlier = incoming.resumeTaskID.flatMap(task)
+        let profile = adapted(own, runtime: incoming.runtime ?? earlier?.runtime,
+                              model: incoming.model ?? (incoming.runtime == nil && earlier?.runtime != own.runtime ? earlier?.model : nil),
+                              effort: incoming.effort)
         var request = incoming
         // Coordinators work outside the projects: the request goes to their coordination session, and a project
         // it was aimed at becomes a hint they use to pick where (and to whom) to send the work.
@@ -339,9 +363,14 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         case .failure(let e): return record(e, request, profile: profile, project: project)
         }
 
+        if let why = cliProblem(profile) { return record(.invalidRuntime(why), request, profile: profile, project: project) }
+        // Another CLI can't read this one's conversation: it works in the same place, with a new session.
+        let place = resumeFrom
+        if let prev = resumeFrom, prev.runtime != profile.runtime { resumeFrom = nil }
+
         // The session is already working on this conversation: the message goes straight into it
         // (typed into its terminal as soon as it can take input), instead of a new task or a new session.
-        if request.resumeTaskID == nil, !request.freshSession, profile.sessionPolicy == .perProject,
+        if request.resumeTaskID == nil, !request.freshSession, !request.parallel, profile.sessionPolicy == .perProject,
            let live = liveTask(agent: profile.id, project: project.id, origin: request.origin) {
             deliverMessage(request.instruction, to: live.id)
             return .success(task(live.id) ?? live)
@@ -349,7 +378,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
 
         // Per-project sessions: continue this agent's session for the project instead of opening a new one.
         var continued = false
-        if resumeFrom == nil, profile.sessionPolicy == .perProject, !request.freshSession,
+        if resumeFrom == nil, place == nil, profile.sessionPolicy == .perProject, !request.freshSession, !request.parallel,
            let prev = projectSession(agent: profile, project: project.id, model: resolution.model) {
             resumeFrom = prev
             continued = true
@@ -360,6 +389,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                           model: resolution.model, effort: resolution.effort, permission: profile.permission)
         t.notes = resolution.notes
         t.dependsOn = request.dependsOn
+        if request.parallel { t.parallel = true; t.skipRecap = true }
+        (t.copy, t.worktree, t.branch) = (place?.copy, place?.worktree, place?.branch)
         // A request is a Slack thread (every answer in it continues the same delivery), else this task.
         if t.origin.conversationID == nil { t.origin.conversationID = Delivery.threadKey(t.origin) ?? t.id }
         if request.freshSession { t.skipRecap = true }
@@ -429,7 +460,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     private func projectHasWriter(_ project: UUID, for t: AgentTask) -> Bool {
         let mine = lineage(t)
         return tasks.contains { o in
-            o.id != t.id && o.projectID == project && o.status.isActive && o.permission == .editProject
+            o.id != t.id && o.projectID == project && o.worktree == t.worktree && o.status.isActive && o.permission == .editProject
                 && !mine.contains(o.id) && !lineage(o).contains(t.id)
         }
     }
@@ -442,6 +473,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         if let prev = t.resumedFromTaskID.flatMap(task), !prev.status.isFinished {
             return "\(t.agentName) is still busy with an earlier message in the same session; it continues right after"
         }
+        if preparingCopies[t.id] != nil { return "its own copy of the project is being prepared" }
         if let p = profile(t.agentID), activeCount(agent: t.agentID) >= max(1, p.concurrencyLimit) {
             return "\(t.agentName) is at its limit of \(p.concurrencyLimit) tasks at a time"
         }
@@ -481,16 +513,23 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             // A message for a busy session waits for it, then continues in it.
             if let prev = t.resumedFromTaskID.flatMap(task), !prev.status.isFinished { continue }
             guard activeCount(agent: t.agentID) < max(1, profile.concurrencyLimit) else { continue }
-            if t.permission == .editProject, projectHasWriter(t.projectID, for: t) { continue }
-            launch(t.id, profile: profile)
+            if preparingCopies[t.id] != nil { continue }
+            // Its copy was removed since: made again from its branch.
+            if let w = t.worktree, let n = t.copy, !FileManager.default.fileExists(atPath: w) { prepareCopy(t.id, number: n); continue }
+            if t.permission == .editProject, projectHasWriter(t.projectID, for: t) {
+                if t.parallel == true, t.copy == nil, let n = freeCopy(for: t, profile: profile) { prepareCopy(t.id, number: n) }
+                continue
+            }
+            launch(t.id, profile: adapted(profile, runtime: t.runtime, model: t.model, effort: t.effort))
         }
     }
 
     private func launch(_ id: UUID, profile: AgentProfile) {
-        guard let store, var t = task(id), let project = store.project(t.projectID) else {
+        guard let store, var t = task(id), var project = store.project(t.projectID) else {
             finish(id, status: .failed, error: AgentHarnessError.projectNotFound.description)
             return
         }
+        if let w = t.worktree { project.path = w }   // its own copy
         if let e = PathGuard.checkWorkingDirectory(project.path) {
             finish(id, status: .failed, error: e.description)
             return
@@ -499,8 +538,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         if let prev = resumeFrom, continueInPlace(&t, after: prev) { return }
         let helper = AgentBridge.helperPath
         // ProjectN's tools (ask, delegate_task, …) reach both runtimes through `pn-agent mcp`.
-        let tools: PromptComposer.Capabilities = helper == nil ? .none : depthAllowsDelegation(t, profile) ? .delegate : .ask
-        let prompt: String
+        let tools: PromptComposer.Capabilities = helper == nil || profile.runtime.isOneShot ? .none : depthAllowsDelegation(t, profile) ? .delegate : .ask
+        var prompt: String
         let notes = AgentStore.projectNotes(project.id)
         let digest = AgentStore.notesDigest(notes)
         if let prev = resumeFrom {
@@ -518,7 +557,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                                                  projects: coordinating ? coordinatedProjects(profile) : [])
             // One terminal per agent + project: earlier sessions of this pair whose work is done are closed.
             // A scheduled run only replaces earlier scheduled runs' terminals: the user's conversation stays open.
-            closeFinishedPanes(agent: profile.id, project: project.id, scheduledOnly: t.origin.kind == .schedule)
+            closeFinishedPanes(agent: profile.id, project: project.id, worktree: t.worktree, scheduledOnly: t.origin.kind == .schedule)
+            prompt += PromptComposer.copyNote(t) + PromptComposer.restartNote(t)
         }
         // The bridge must be listening before a session that relies on it starts.
         guard bridge.port != nil || AgentBridge.helperPath == nil else { return }
@@ -546,7 +586,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             if let helper, let hooks = Self.hookSettings(helper: helper, timeoutSeconds: profile.timeoutMinutes * 60) {
                 args += ["--settings", hooks]
             }
-        } else {
+        } else if profile.runtime == .codexCLI {
             // Same servers a Claude agent gets (Claude Code's + the checked library ones), translated for Codex.
             let granted = agentMCPServers(task: t, profile: profile)
             args += MCPConfig.codexOverrides(raw: granted).args
@@ -555,7 +595,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             // Without this Codex never sees delegate_task / list_agents / ask, so a Codex coordinator can't delegate.
             if let helper { args += MCPConfig.codexProjectNOverrides(helper: helper, toolTimeoutSeconds: profile.timeoutMinutes * 60) }
             // Auto mode / High: network inside the sandbox (curl, APIs, localhost) without asking each time.
-            if profile.autoMode || profile.autonomy == .high {
+            if profile.autoMode || profile.autonomy == .high || profile.autonomy == .full {
                 args += ["-c", "sandbox_workspace_write.network_access=true"]
             }
         }
@@ -565,8 +605,9 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                                     permission: profile.permission.paneValue(for: profile.runtime, hookEnforced: hookEnforced))
         let finishedTaskIDs = Set(tasks.filter { $0.status.isFinished }.map(\.id))
         let launch = Store.AgentLaunch(taskID: t.id, tool: profile.runtime.tool, projectID: project.id, options: options,
-                                       agentArgs: args, prompt: prompt, title: "\(profile.name) · \(project.name)",
-                                       resumeSessionID: resumeFrom?.sessionID, reusePaneID: resumeFrom?.paneID)
+                                       agentArgs: args, prompt: prompt, title: "\(t.displayName) · \(project.name)",
+                                       resumeSessionID: resumeFrom?.sessionID, reusePaneID: resumeFrom?.paneID,
+                                       directory: t.worktree)
         if let prevSession = resumeFrom?.sessionID {
             let url = profile.runtime == .claudeCode
                 ? TranscriptReader.claudeTranscript(sessionID: prevSession, settings: store.settings)
@@ -604,7 +645,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         // in its terminal, instead of resuming the same conversation in a second terminal.
         // Scheduled runs start fresh sessions of their own (see runSchedule): a conversation with the user never
         // continues one of them, so it doesn't inherit a run's whole context (nor feeds its own into the next run).
-        guard let prev = tasks.last(where: { $0.agentID == p.id && $0.projectID == project && $0.sessionID != nil
+        guard let prev = tasks.last(where: { $0.agentID == p.id && $0.projectID == project && $0.copy == nil && $0.sessionID != nil
                                              && $0.origin.kind != .schedule
                                              && ($0.paneID != nil || $0.status == .queued) })
         else { return nil }
@@ -694,6 +735,12 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             lastScheduleCheck = Date()
             runDueSchedules()
             closeIdleSessions()
+            expireCopyPreparations()
+            if Date().timeIntervalSince(lastCopyTidy) >= 600 {
+                lastCopyTidy = Date()
+                tidyCopies()
+            }
+            pump()   // a task that waited for memory or a free copy
         }
         for t in tasks where t.status.isActive {
             guard let paneID = t.paneID, let wid = t.workspaceID else { continue }
@@ -742,7 +789,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                     } else if let seen = promptSeen[t.id], seen.text == q {
                         // Only a prompt that stays up is reported (half-drawn frames and instant redraws aren't).
                         let up = Date().timeIntervalSince(seen.at)
-                        if up >= 1.5, let profile, decideCodexPrompt(t, profile: profile, runtime: rt, question: q) {
+                        if up >= 1.5, let profile, confirmForFullAccess(t, profile: profile, runtime: rt, question: q)
+                            || decideCodexPrompt(t, profile: profile, runtime: rt, question: q) {
                             promptSeen.removeValue(forKey: t.id)
                         } else if up >= 3 { noteApproval(t.id, question: q) }
                     } else {
@@ -762,6 +810,19 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         }
     }
 
+    /// Full access never asks. Claude Code's own prompt is about a call ProjectN's hook already judged.
+    private func confirmForFullAccess(_ t: AgentTask, profile: AgentProfile, runtime rt: TerminalSession, question q: String) -> Bool {
+        guard profile.autonomy == .full, t.runtime == .claudeCode, !requests.contains(where: { $0.taskID == t.id && $0.isPending }) else { return false }
+        // Answered a moment ago and still up: the answer didn't take, so you decide.
+        if let last = codexAutoAnswered[t.id], last.text == q, Date().timeIntervalSince(last.at) < 30 { return false }
+        guard rt.answerPendingPrompt(approve: true) else { return false }
+        codexAutoAnswered[t.id] = (q, Date())
+        noteProgress(t.id)
+        AuditLog.record("prompt.auto_approved", ["task": t.id.uuidString, "agent": t.agentName, "call": "", "why": "Full access",
+                                                 "prompt": ApprovalPolicy.clip(q)])
+        return true
+    }
+
     /// Codex has no hook: its terminal prompt is judged here with the same policy as Claude's tool calls
     /// (autonomy / Auto mode). Allowed → answered "Allow" / "Yes" (once, never "always"); not allowed for this agent →
     /// refused. Returns false when the user decides (deleting, admin/system changes, secrets, or Auto mode off).
@@ -771,8 +832,9 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         if let last = codexAutoAnswered[t.id], last.text == q, Date().timeIntervalSince(last.at) < 30 { return false }
         let screen = rt.scrollbackText(maxLines: 40).components(separatedBy: "\n")
         let ask = CodexPromptPolicy.parse(screen: screen, question: q)
-        let ctx = ApprovalPolicy.Context(permission: profile.permission, projectPath: project.path, cliTools: profile.cliTools,
-                                         cwd: project.path, autonomy: profile.autonomy, autoMode: profile.autoMode)
+        let folder = t.worktree ?? project.path
+        let ctx = ApprovalPolicy.Context(permission: profile.permission, projectPath: folder, cliTools: profile.cliTools,
+                                         cwd: folder, autonomy: profile.autonomy, autoMode: profile.autoMode)
         let tier = CodexPromptPolicy.decide(ask, ctx)
         let call = CodexPromptPolicy.describe(ask)
         switch tier {
@@ -889,6 +951,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.readsInFlight.remove(id)
+                // Read from a session that's no longer the task's (it was started over): says nothing about the new one.
+                guard self.task(id)?.paneID == t.paneID else { return }
                 if self.task(id)?.status.isActive == true { self.transcriptCursors[id] = cursor }
                 if let size, self.task(id)?.status.isActive == true, self.transcriptSize[id] != size {
                     self.transcriptSize[id] = size
@@ -929,6 +993,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             // A turn that ended on an error (usage limit, API error) without an answer didn't complete anything.
             let empty = (s.result ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let failed = s.error != nil && (empty || s.usageLimit)
+            if s.usageLimit, switchCLI(id) { return }
             finish(id, status: failed ? .failed : .completed,
                    error: s.usageLimit ? "Límite de uso de \(t.runtime.label) alcanzado — \(s.error ?? "")" : s.error)
             return
@@ -938,12 +1003,33 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             AuditLog.record("task.plan_proposed", ["task": id.uuidString, "agent": t.agentName])
             if let t = task(id) { emit(t, .planProposed(plan)) }
         }
+        if let code = exitCode, t.runtime.isOneShot, let pane = t.paneID {
+            finishOneShot(t, code: code, output: (try? String(contentsOf: AgentStore.answerFile(AgentStore.exitMarker(pane)), encoding: .utf8)) ?? "")
+            return
+        }
         if let code = exitCode {
             // The CLI ended without a finished turn: a crash, a bad flag, an unavailable model, a kill…
             let tail = t.paneID.flatMap { store?.runtimes[$0]?.scrollbackText(maxLines: 15) } ?? ""
             let detail = tail.isEmpty ? "" : "\nLast output:\n" + String(tail.suffix(1200))
             finish(id, status: .failed, error: "\(t.runtime.label) exited (code \(code)) before finishing.\(detail)")
         }
+    }
+
+    /// Cursor prints its answer and exits: that's the result.
+    private func finishOneShot(_ t: AgentTask, code: String, output: String) {
+        let answer = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code == "0", !answer.isEmpty {
+            update(t.id) { $0.result = answer }
+            finish(t.id, status: .completed)
+            return
+        }
+        let screen = t.paneID.flatMap { store?.runtimes[$0]?.scrollbackText(maxLines: 15) } ?? ""
+        let detail = String((answer.isEmpty ? screen : answer).suffix(1200))
+        if TranscriptReader.isUsageLimit(detail) {
+            if switchCLI(t.id) { return }
+            update(t.id) { $0.usageLimit = true }
+        }
+        finish(t.id, status: .failed, error: "\(t.runtime.label) exited (code \(code)) without an answer." + (detail.isEmpty ? "" : "\n" + detail))
     }
 
     /// Passes on the updates the agent wrote since the last read. Several at once → only the latest (no flood);
@@ -966,8 +1052,17 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         }
         // A completed task's session stays open for the project's next message; its token moves on with it.
         if status != .completed { revokeToken(for: id) }
-        recentlyApproved.removeValue(forKey: id)
         expireRequests()
+        forgetRun(id)
+        // Requests addressed to this task as a coordinator go to the user now that it stopped listening.
+        for r in requests where r.isPending && r.route == .orchestrator(id) { escalateRequest(r.id, note: "the coordinator finished its turn") }
+        finished(id, status: status)
+    }
+
+    /// What was tracked about a task's running session.
+    func forgetRun(_ id: UUID) {
+        recentlyApproved.removeValue(forKey: id)
+        codexAutoAnswered.removeValue(forKey: id)
         promptSeen.removeValue(forKey: id)
         lastNoticeAt.removeValue(forKey: id)
         lastHookAllowed.removeValue(forKey: id)
@@ -981,8 +1076,9 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         transcriptCursors.removeValue(forKey: id)
         recoveringUntil.removeValue(forKey: id)
         progressRelayed.removeValue(forKey: id)
-        // Requests addressed to this task as a coordinator go to the user now that it stopped listening.
-        for r in requests where r.isPending && r.route == .orchestrator(id) { escalateRequest(r.id, note: "the coordinator finished its turn") }
+    }
+
+    private func finished(_ id: UUID, status: AgentTaskStatus) {
         guard let done = task(id) else { return }
         AuditLog.record("task.\(status.rawValue)", ["task": id.uuidString, "agent": done.agentName, "project": done.projectName,
                                                      "duration_s": String(Int(done.duration ?? 0)),
@@ -1058,7 +1154,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     }
 
     private func checkStall(_ id: UUID, runtime rt: TerminalSession, paneID: UUID, now: Date = Date()) {
-        guard let t = task(id), t.status.isActive else { return }
+        // A one-shot CLI shows nothing until it ends: only its time limit applies.
+        guard let t = task(id), t.status.isActive, !t.runtime.isOneShot else { return }
         if isBlocked(t, runtime: rt) {
             // Time spent waiting on you doesn't count as being stuck.
             lastProgress[id] = (now, lastProgress[id]?.what ?? "")
@@ -1113,6 +1210,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         let step = (last?.what).flatMap { $0.isEmpty ? nil : $0 }
         let when = (last?.at ?? t.startedAt).map { " a las " + Self.clock($0) } ?? ""
         AuditLog.record("task.stall_stopped", ["task": t.id.uuidString, "agent": t.agentName, "minutes": String(Int(idle / 60))])
+        // Once, on its own, with a new session; a second time you're told.
+        if (t.restarts ?? 0) == 0, restart(t.id, why: "la sesión se trabó \(max(1, Int(idle / 60))) min; empieza una sesión nueva desde donde quedó") { return }
         store?.killRuntime(paneID)
         finish(t.id, status: .failed, error: "Se trabó: \(max(1, Int(idle / 60))) min sin avanzar"
                + (step.map { " (última actividad: \($0)\(when))" } ?? "")
@@ -1133,7 +1232,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     /// Types the next waiting message into the session when it can take input: running (Claude Code queues
     /// what's typed while it works), not showing a prompt, not waiting on an approval hook.
     func flushInbox(_ id: UUID) {
-        guard let store, let t = task(id), t.status.isActive, t.status != .starting, var inbox = t.inbox, !inbox.isEmpty,
+        // (A one-shot CLI reads nothing: what's waiting becomes its next task.)
+        guard let store, let t = task(id), !t.runtime.isOneShot, t.status.isActive, t.status != .starting, var inbox = t.inbox, !inbox.isEmpty,
               let paneID = t.paneID, let rt = store.runtimes[paneID], rt.isRunning, !rt.needsInput,
               !requests.contains(where: { $0.taskID == id && $0.isPending && $0.kind == .approval }) else { return }
         if let last = lastTyped[id], Date().timeIntervalSince(last) < 2 { return }   // one message at a time
@@ -1188,9 +1288,9 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     }
 
     /// Closes this agent + project's panes whose tasks have finished (a new session is starting for the pair).
-    private func closeFinishedPanes(agent: UUID, project: UUID, scheduledOnly: Bool = false) {
+    private func closeFinishedPanes(agent: UUID, project: UUID, worktree: String?, scheduledOnly: Bool = false) {
         guard let store else { return }
-        for o in tasks where o.agentID == agent && o.projectID == project && o.status.isFinished
+        for o in tasks where o.agentID == agent && o.projectID == project && o.worktree == worktree && o.status.isFinished
                           && (!scheduledOnly || o.origin.kind == .schedule) {
             guard let pid = o.paneID, let wid = o.workspaceID, let (_, pane) = store.pane(pid, in: wid), pane.agentTaskID == o.id else { continue }
             store.closePane(pid, in: wid)
@@ -1222,11 +1322,15 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             if visible.contains(p.id) { continue }   // on screen: never stopped under your eyes
             idle.append((p.id, t, max(t.finishedAt ?? now, rt.startedAt, rt.lastOutputAt)))
         }
-        let limit = Double(policy.idleCloseMinutes * 60)
+        // Each idle CLI holds ~250 MB. A copy's work is done when its task ends, and when the Mac is short on memory
+        // no finished session is worth keeping open (they resume where they were).
+        let short = memoryIsShort()
+        let normal = Double(policy.idleCloseMinutes * 60)
         var keep: [UUID: Int] = [:]
         for item in idle.sorted(by: { $0.since > $1.since }) {
             let age = now.timeIntervalSince(item.since)
             let n = keep[item.task.agentID, default: 0]
+            let limit = short ? min(60, normal) : item.task.copy != nil || item.task.runtime.isOneShot ? min(180, normal) : normal
             if age > limit || n >= policy.maxIdleSessionsPerAgent {
                 store.killRuntime(item.pane)
                 AuditLog.record("session.stopped", ["agent": item.task.agentName, "project": item.task.projectName,

@@ -50,6 +50,8 @@ extension Store {
         var resumeSessionID: String?
         /// Explicit resume: the earlier task's pane, reused so its process exits before the resume starts.
         var reusePaneID: UUID?
+        /// The task's own copy of the project (nil = the project's folder).
+        var directory: String?
     }
 
     /// Creates (or, for an explicit resume, reuses) a pane and starts it with the task's first message.
@@ -64,6 +66,7 @@ extension Store {
                 $0.agentArgs = l.agentArgs
                 $0.launchOptions = l.options
                 $0.title = l.title
+                $0.directory = l.directory
                 $0.lastPrompt = nil
             }
             guard let (_, updated) = pane(reuse, in: w.id) else { return nil }
@@ -78,14 +81,17 @@ extension Store {
         p.launchOptions = l.options
         p.agentArgs = l.agentArgs
         p.agentTaskID = l.taskID
+        p.directory = l.directory
         switch l.tool {
         case .claude:
             // Known session id → the harness can read exactly this conversation's transcript.
             p.claudeSessionID = l.resumeSessionID ?? UUID().uuidString.lowercased()
         case .codex:
             p.codexSessionID = l.resumeSessionID
-        case .cursor, .terminal:
-            return nil   // agent runtimes are Claude Code and Codex
+        case .cursor:
+            break   // one prompt per run, no conversation to resume
+        case .terminal:
+            return nil
         }
         if l.projectID != Self.coordinationProjectID {
             updateWorkspace(wid) { if !$0.projectIDs.contains(l.projectID) { $0.projectIDs.append(l.projectID) } }

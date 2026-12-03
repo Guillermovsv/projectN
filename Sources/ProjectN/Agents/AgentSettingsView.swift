@@ -260,21 +260,26 @@ struct AgentEditor: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
         } footer: {
-            Text("In Slack it signs as “\(draft.name)” with \(draft.slackEmoji), in its own channel #\(SlackRouter.channelName(for: draft.name)).")
+            Text("In Slack it signs as “\(draft.name)” with \(draft.slackEmoji)" + (draft.ownSlackChannel
+                 ? ", in its own channel #\(SlackRouter.channelName(for: draft.name))." : ", in the coordinator's channel."))
                 .font(.caption).foregroundStyle(.secondary)
         }
-        Section("Model") {
-            Picker("Provider", selection: $draft.provider) {
-                ForEach(AgentProvider.allCases) { Text($0.label).tag($0) }
+        Section("CLI & model") {
+            Picker("CLI", selection: $draft.runtime) {
+                ForEach(AgentRuntime.allCases) { Text($0.label).tag($0) }
             }
-            .onChange(of: draft.provider) { _, p in
-                if !draft.runtime.providers.contains(p) { draft.runtime = AgentRuntime.defaultRuntime(for: p) }
-            }
-            Picker("Runtime", selection: $draft.runtime) {
-                ForEach(AgentRuntime.allCases.filter { $0.providers.contains(draft.provider) }) { Text($0.label).tag($0) }
-            }
-            .onChange(of: draft.runtime) { _, _ in
+            .onChange(of: draft.runtime) { _, r in
+                if !r.providers.contains(draft.provider) { draft.provider = r.providers[0] }
                 if selectedModel == nil, let first = ModelCatalog.featured(listing.models).first { draft.model = first.id }
+                if draft.fallbackRuntime == r { draft.fallbackRuntime = nil }
+            }
+            if draft.runtime.providers.count > 1 {
+                Picker("Provider", selection: $draft.provider) {
+                    ForEach(draft.runtime.providers) { Text($0.label).tag($0) }
+                }
+            }
+            if let why = agents.cliProblem(draft) {
+                Label(why, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
             modelRow
             Picker("Reasoning effort", selection: Binding(get: { draft.effort ?? "" }, set: { draft.effort = $0.isEmpty ? nil : $0 })) {
@@ -284,6 +289,17 @@ struct AgentEditor: View {
             if let e = draft.effort, let m = selectedModel, !m.efforts.contains(e) {
                 Label("\(m.label) doesn't support “\(e)”; the model's default is used.", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            Picker("If it reaches its usage limit", selection: $draft.fallbackRuntime) {
+                Text("Stop and tell me").tag(AgentRuntime?.none)
+                ForEach(AgentRuntime.allCases.filter { $0 != draft.runtime }) { Text("Continue on \($0.label)").tag(AgentRuntime?.some($0)) }
+            }
+            .onChange(of: draft.fallbackRuntime) { _, _ in draft.fallbackModel = "" }
+            if let r = draft.fallbackRuntime {
+                Picker("Model there", selection: $draft.fallbackModel) {
+                    Text("Default").tag("")
+                    ForEach(agents.catalog.listing(for: r, settings: store.settings).models) { Text($0.label).tag($0.id) }
+                }
             }
         }
         Section("Sessions & limits") {
@@ -296,6 +312,13 @@ struct AgentEditor: View {
                  : "Every message starts a new conversation with no memory of earlier ones.")
                 .font(.caption).foregroundStyle(.secondary)
             Stepper("Tasks at the same time: \(draft.concurrencyLimit)", value: $draft.concurrencyLimit, in: 1...8)
+            if draft.permission == .editProject {
+                Stepper("In the same project: \(draft.copiesPerProject)", value: $draft.copiesPerProject, in: 1...4)
+                Text(draft.copiesPerProject > 1
+                     ? "Independent tasks start right away, each in its own copy of the project (a git branch) that you decide when to merge. Needs a git project."
+                     : "Tasks in the same project wait for each other.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Stepper("Stop a task after \(draft.timeoutMinutes) min", value: $draft.timeoutMinutes, in: 1...240, step: draft.timeoutMinutes < 10 ? 1 : 5)
         }
     }
@@ -338,7 +361,7 @@ struct AgentEditor: View {
         } header: {
             Text("What it may do")
         } footer: {
-            Text("Modes that skip approvals are never used for agents.").font(.caption).foregroundStyle(.secondary)
+            Text("What it may do without asking is set below.").font(.caption).foregroundStyle(.secondary)
         }
         Section {
             Toggle(isOn: $draft.autoMode) {
@@ -353,18 +376,20 @@ struct AgentEditor: View {
                 ForEach(AgentAutonomy.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
-            .disabled(draft.autoMode)
-            Text(draft.autoMode ? AgentAutonomy.autoModeDetail : draft.autonomy.detail).font(.caption).foregroundStyle(.secondary)
+            Text(draft.autoMode && draft.autonomy != .full ? AgentAutonomy.autoModeDetail : draft.autonomy.detail).font(.caption).foregroundStyle(.secondary)
         } header: {
             Text("How much it asks")
         } footer: {
-            Text("Deleting anything, administrator / system changes and secret files (keys, tokens, ~/.ssh…) always ask you, at every level.")
+            Text(draft.autonomy == .full
+                 ? "Nothing is sent to you for approval, in ProjectN or Slack. Use it for agents whose mistakes you can undo (a project in git, a site with backups)."
+                 : "Deleting anything, administrator / system changes and secret files (keys, tokens, ~/.ssh…) always ask you. Only Full access doesn't.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         if draft.runtime == .claudeCode {
             toolsSection
         } else {
-            Section { Text("Codex limits tools through its sandbox, set by the access level.").font(.caption).foregroundStyle(.secondary) }
+            Section { Text(draft.runtime == .cursorCLI ? "Cursor runs each task in one go: no ProjectN tools, MCP servers or questions."
+                           : "Codex limits tools through its sandbox, set by the access level.").font(.caption).foregroundStyle(.secondary) }
         }
         if draft.permission.canWrite {
             Section {
@@ -389,7 +414,9 @@ struct AgentEditor: View {
                     Button("Add Folder", action: addZoneFolder).disabled(newZoneFolder.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 LabeledContent("Its own processes") { Text("Stops what it started in the background without asking").foregroundStyle(.secondary) }
-                LabeledContent("Always asks you") { Text("Deleting, pushing, publishing, deploying, sudo").foregroundStyle(.secondary) }
+                if draft.autonomy != .full {
+                    LabeledContent("Always asks you") { Text("Deleting, pushing, publishing, deploying, sudo").foregroundStyle(.secondary) }
+                }
             } header: {
                 Text("Work zone")
             } footer: {
@@ -773,8 +800,11 @@ struct ScheduleEditor: View {
                 }
                 HStack {
                     TextField("Post to Slack", text: $schedule.slackTarget, prompt: Text("channel ID (C…) or member ID — empty: ProjectN only"))
-                    if profile.slackChannelID != nil {
+                    if profile.slackChannelID != nil, profile.id != slack.mainAgent?.id {
                         Button("\(profile.name)'s channel") { schedule.slackTarget = "agent" }
+                    }
+                    if slack.mainAgent?.slackChannelID != nil {
+                        Button("\(slack.mainAgent?.name ?? "")'s channel") { schedule.slackTarget = "main" }
                     }
                     if let me = slack.settings.authorizedUsers.first {
                         Button("Me (DM)") { schedule.slackTarget = me }
@@ -815,6 +845,8 @@ struct RunTaskSheet: View {
     @ViewState private var projectID: UUID?
     @ViewState private var instruction = ""
     @ViewState private var error: String?
+    @ViewState private var runtime: AgentRuntime?
+    @ViewState private var parallel = false
 
     var body: some View {
         let allowed = store.state.projects.filter { profile.mayAccess($0.id) }
@@ -827,14 +859,23 @@ struct RunTaskSheet: View {
             Text("Instruction").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $instruction).font(.body).frame(height: 120)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            Picker("CLI", selection: $runtime) {
+                Text("\(profile.runtime.label) (its own)").tag(AgentRuntime?.none)
+                ForEach(AgentRuntime.allCases.filter { $0 != profile.runtime }) { Text($0.label).tag(AgentRuntime?.some($0)) }
+            }
+            Toggle("Don't wait for what it's already doing there", isOn: $parallel)
+                .help("Starts another \(profile.name) right away; if both edit the project, this one works in its own copy.")
             if let error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).font(.callout) }
             HStack {
-                Text("Starts a new session in the Agents workspace.").font(.caption).foregroundStyle(.secondary)
+                Text("Runs in the Agents workspace.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Run") {
                     guard let pid = projectID else { return }
-                    switch agents.submit(AgentTaskRequest(agentID: profile.id, projectID: pid, instruction: instruction, origin: .local)) {
+                    var request = AgentTaskRequest(agentID: profile.id, projectID: pid, instruction: instruction, origin: .local)
+                    request.runtime = runtime
+                    request.parallel = parallel
+                    switch agents.submit(request) {
                     case .success: dismiss()
                     case .failure(let e): error = e.description
                     }
@@ -898,7 +939,7 @@ struct AgentTasksView: View {
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(color(t.status).opacity(0.18)))
                     .foregroundStyle(color(t.status))
-                Text("\(t.agentName) → \(t.projectName)").font(.callout.weight(.medium))
+                Text("\(t.displayName) → \(t.projectName)").font(.callout.weight(.medium))
                 Text(t.depth > 0 ? "↳ " + t.origin.label : t.origin.label).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Text(t.createdAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)

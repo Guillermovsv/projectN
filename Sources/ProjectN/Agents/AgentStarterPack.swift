@@ -53,6 +53,7 @@ enum AgentStarterPack {
         var p = AgentProfile(name: developerName, role: "Developer", provider: .anthropic, runtime: .claudeCode,
                              model: "claude-sonnet-5-5", effort: "high", instructions: developerInstructions)
         p.permission = .editProject
+        p.copiesPerProject = 2
         p.allProjects = true
         p.sessionPolicy = .perProject
         p.timeoutMinutes = 60

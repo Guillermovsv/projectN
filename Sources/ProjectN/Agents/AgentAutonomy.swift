@@ -35,7 +35,7 @@ extension AgentHarness {
         // Questions and waits can take long: don't let Claude Code give up on ProjectN's tools early.
         ctx.env["MCP_TOOL_TIMEOUT"] = String(max(60, (profile(t.agentID)?.timeoutMinutes ?? 30) * 60) * 1000)
         // Codex: HTTP header values (auth tokens) reach its MCP servers through the environment, not argv.
-        if let p = profile(t.agentID), p.runtime != .claudeCode {
+        if t.runtime == .codexCLI, let p = profile(t.agentID) {
             for (k, v) in MCPConfig.codexOverrides(raw: agentMCPServers(task: t, profile: p)).env { ctx.env[k] = v }
         }
         return ctx
@@ -178,7 +178,7 @@ extension AgentHarness {
         guard let store, let project = store.project(t.projectID) else { reply(["decision": "ask"]); return }
         let tool = payload["tool_name"] as? String ?? ""
         let input = payload["tool_input"] as? [String: Any] ?? [:]
-        let ctx = ApprovalPolicy.Context(permission: profile.permission, projectPath: project.path,
+        let ctx = ApprovalPolicy.Context(permission: profile.permission, projectPath: t.worktree ?? project.path,
                                          cliTools: profile.cliTools, cwd: payload["cwd"] as? String, autonomy: profile.autonomy,
                                          autoMode: profile.autoMode, workZone: profile.workZone,
                                          ownBackground: backgroundCommands[t.id] ?? [],
@@ -191,7 +191,7 @@ extension AgentHarness {
                 AuditLog.record("tool.allowed", ["task": t.id.uuidString, "agent": t.agentName, "tool": tool, "call": summary])
             }
             // Allowed only thanks to Auto mode: listed with the delivery's decisions.
-            if profile.autoMode {
+            if profile.autoMode, profile.autonomy != .full {
                 var asking = ctx
                 asking.autoMode = false
                 if case .allow = ApprovalPolicy.decide(tool: tool, input: input, asking) {} else {
@@ -255,7 +255,7 @@ extension AgentHarness {
 
     func createRequest(kind: AgentRequest.Kind, task t: AgentTask, summary: String, reason: String,
                        route: AgentRequest.Route, terminalPrompt: Bool = false, completion: @escaping (AgentRequest) -> Void) {
-        var r = AgentRequest(taskID: t.id, agentName: t.agentName, kind: kind, summary: Redactor.redact(summary),
+        var r = AgentRequest(taskID: t.id, agentName: t.displayName, kind: kind, summary: Redactor.redact(summary),
                              reason: Redactor.redact(reason), route: route)
         if terminalPrompt { r.terminalPrompt = true }
         requests.append(r)
@@ -475,7 +475,8 @@ extension AgentHarness {
                 let servers = Set(p.mcpServers + inherited.filter(p.usesClaudeMCP)
                                   + (p.runtime == .codexCLI ? codexOwn.filter(p.usesClaudeMCP) : []))
                 return ["name": p.name, "role": p.role, "runtime": p.runtime.label, "model": p.model, "access": p.permission.label,
-                        "autonomy": p.autoMode ? "Auto mode" : p.autonomy.label,
+                        "cli": p.runtime.label, "copies_per_project": p.copiesPerProject,
+                        "autonomy": p.autonomy == .full ? p.autonomy.label : p.autoMode ? "Auto mode" : p.autonomy.label,
                         "projects": p.allProjects ? "all" : (store?.state.projects.filter { p.mayAccess($0.id) }.map(\.name).joined(separator: ", ") ?? ""),
                         "mcp_servers_in_this_project": servers.sorted(), "cli_tools": p.cliTools, "can_delegate": p.canDelegate,
                         "busy": tasks.contains { $0.agentID == p.id && $0.status.isActive },
@@ -525,7 +526,23 @@ extension AgentHarness {
             origin.kind = .agent
             origin.parentTaskID = t.id
             origin.delegatedBy = t.agentName
-            switch submit(AgentTaskRequest(agentID: target.id, projectID: projectID, instruction: instruction, origin: origin, dependsOn: deps)) {
+            var request = AgentTaskRequest(agentID: target.id, projectID: projectID, instruction: instruction, origin: origin, dependsOn: deps)
+            request.parallel = a["parallel"] as? Bool == true
+            request.model = a["model"] as? String
+            request.effort = a["effort"] as? String
+            if let cli = a["cli"] as? String, !cli.isEmpty {
+                guard let runtime = AgentRuntime.named(cli) else { reply("Unknown cli “\(cli)”: use claude, codex or cursor.", true); return }
+                request.runtime = runtime
+            }
+            if let c = a["continue_task"] as? String, !c.isEmpty {
+                guard let cid = UUID(uuidString: c), let earlier = task(cid), isDelegated(earlier, by: t), earlier.agentID == target.id else {
+                    reply("continue_task must be a task you delegated to \(target.name).", true); return
+                }
+                request.resumeTaskID = cid
+                request.projectID = earlier.projectID
+                request.parallel = false
+            }
+            switch submit(request) {
             case .success(let child):
                 reply(Self.json(["task_id": child.id.uuidString, "agent": child.agentName, "project": child.projectName,
                                  "status": child.status.rawValue,
@@ -695,6 +712,7 @@ extension AgentHarness {
         var d: [String: Any] = ["task_id": c.id.uuidString, "agent": c.agentName, "project": c.projectName,
                                 "status": c.status.rawValue, "instruction": ApprovalPolicy.clip(c.instruction)]
         if c.status == .queued { d["waiting_for"] = queueReason(c) }
+        if let b = c.branch { d["copy"] = c.displayName; d["branch"] = b; d["folder"] = c.worktree }
         if let r = c.result { d["result"] = r.count > 6000 ? String(r.prefix(6000)) + "\n[…truncated]" : r }
         if let e = c.error { d["error"] = e }
         if !c.notes.isEmpty { d["notes"] = c.notes }
@@ -713,6 +731,7 @@ extension AgentHarness {
                                 "task": PromptComposer.oneLine(c.instruction, 160)]
         if let s = c.startedAt { d["minutes_since_start"] = Int(Date().timeIntervalSince(s) / 60) }
         if let by = c.origin.delegatedBy { d["delegated_by"] = by }
+        if c.copy != nil { d["copy"] = c.displayName; d["branch"] = c.branch }
         if let r = requests.first(where: { $0.taskID == c.id && $0.isPending }) {
             let who: String
             if case .orchestrator = r.route { who = "blocked_on_you" } else { who = "blocked_on_user" }
@@ -789,6 +808,11 @@ enum AgentTools {
                   "instruction": str("What to do, including what done means."),
                   "context": str("Everything the agent needs that it can't see (it doesn't see your conversation): the goal in the user's words, where the inputs live — e.g. Notion task database / pages with links and IDs, site URLs, files —, what's known or decided, constraints, who to ask."),
                   "project": str("Project name (required when you work outside the projects); default: your project."),
+                  "parallel": ["type": "boolean", "description": "Independent of what this agent is already doing in the project: start now, in its own copy of the project if needed."],
+                  "continue_task": str("task_id of an earlier task of this agent to correct or continue (same session and copy)."),
+                  "cli": ["type": "string", "enum": ["claude", "codex", "cursor"], "description": "Run this task on another CLI. Default: the agent's."],
+                  "model": str("Model for this task. Default: the agent's."),
+                  "effort": str("Reasoning effort for this task. Default: the agent's."),
                   "depends_on": ["type": "array", "items": ["type": "string"], "description": "task_ids that must complete first."]],
                  ["agent", "instruction", "context"]),
             tool("wait_for_tasks", "Wait (up to 90 s per call) until your delegated tasks finish or one of your agents needs an approval / answer from you. Only for work about to finish: for anything longer end your turn instead (results and requests are sent to you as new messages).",

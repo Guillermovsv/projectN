@@ -567,7 +567,9 @@ final class Store: ObservableObject {
 
     /// Starts the pane's process. `resume: true` continues the pane's own conversation if one exists.
     func start(_ pane: Pane, in wid: UUID, resume: Bool) {
-        guard let w = workspace(wid), let project = project(pane.projectID) else { return }
+        guard let w = workspace(wid), var project = project(pane.projectID) else { return }
+        // A task working in its own copy of the project (gone once merged: then the project itself).
+        if let d = pane.directory, FileManager.default.fileExists(atPath: d) { project.path = d }
         let previous = killRuntime(pane.id)
 
         var mode: Launcher.SessionMode = .fresh
@@ -613,6 +615,7 @@ final class Store: ObservableObject {
         let scrollback = scrollbackURL(pane.id)
         let token = UUID()
         pendingLaunches[pane.id] = token
+        let place = project
         // Configuration, transcript lookup, scrollback and Keychain access can all
         // block. Only constructing/attaching the AppKit terminal belongs on main.
         launchQueue.async { [weak self] in
@@ -622,7 +625,7 @@ final class Store: ObservableObject {
                 mode = .claudeNew(id: id)
             }
             var newCursorChat: String?
-            if pane.tool == .cursor, case .fresh = mode, let id = LaunchCatalog.createCursorChat(settings: settings) {
+            if pane.tool == .cursor, !pane.isAgentPane, case .fresh = mode, let id = LaunchCatalog.createCursorChat(settings: settings) {
                 newCursorChat = id
                 mode = .cursorResume(id: id)
             }
@@ -632,7 +635,7 @@ final class Store: ObservableObject {
             // Your login shell's environment, captured once: the CLI starts without running your startup files again.
             let login = pane.tool == .terminal || AppHome.isTestProcess ? nil : LoginShell.forLaunch(settings: settings)
             let plan = Launcher.plan(tool: pane.tool, mode: mode, options: options,
-                                     project: project, workspaceName: w.name, workspaceID: w.id, settings: settings,
+                                     project: place, workspaceName: w.name, workspaceID: w.id, settings: settings,
                                      extraArgs: extraArgs, prompt: initialPrompt, exitMarker: exitMarker,
                                      extraEnv: agentEnv, login: login)
             DispatchQueue.main.async { [weak self] in

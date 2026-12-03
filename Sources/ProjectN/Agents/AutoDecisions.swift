@@ -22,7 +22,7 @@ struct AutoDecision: Identifiable, Hashable, Sendable {
 }
 
 extension AgentRuntime {
-    var shortLabel: String { self == .codexCLI ? "Codex" : "Claude" }
+    var shortLabel: String { self == .codexCLI ? "Codex" : self == .cursorCLI ? "Cursor" : "Claude" }
 }
 
 extension AutoDecision.Kind {

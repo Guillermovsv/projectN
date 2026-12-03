@@ -30,6 +30,11 @@ extension AgentHarness {
         var target = s.slackTarget.trimmingCharacters(in: .whitespaces).uppercased()
         // "AGENT" = the agent's own Slack channel.
         if target == "AGENT" { target = p.slackChannelID ?? "" }
+        // "MAIN" = the coordinator's channel, where everything is reported.
+        if target == "MAIN" {
+            target = (profiles.first { $0.canDelegate && $0.worksOutsideProjects && $0.slackChannelID != nil }
+                      ?? profiles.first { $0.canDelegate && $0.slackChannelID != nil })?.slackChannelID ?? ""
+        }
         let origin = TaskOrigin(kind: .schedule, slackChannel: target.isEmpty ? nil : target,
                                 scheduleID: s.id, scheduleName: s.name)
         AuditLog.record("schedule.run", ["agent": p.name, "schedule": s.name, "reason": reason])

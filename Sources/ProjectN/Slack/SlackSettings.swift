@@ -46,7 +46,7 @@ struct SlackSettings: Codable, Equatable {
     /// Post the short updates an agent writes while it works (so a long task doesn't look stuck).
     var notifyProgress = true
     /// Post a delegated agent's full answer when it finishes (the coordinator's own reply only summarises it).
-    var postDelegatedResults = true
+    var postDelegatedResults = false
     /// Tell unauthorised users they aren't allowed (otherwise ignore them silently).
     var replyToUnauthorized = true
     /// Replies in a thread under your message (off = straight into the channel / DM).

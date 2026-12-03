@@ -59,6 +59,8 @@ struct Pane: Codable, Identifiable, Hashable {
     var agentArgs: [String]?
     /// Agent harness: the task this pane was created for.
     var agentTaskID: UUID?
+    /// Agent harness: where it runs when that isn't the project's folder (a task's own copy of the project).
+    var directory: String?
 
     var isAgentPane: Bool { agentTaskID != nil }
 

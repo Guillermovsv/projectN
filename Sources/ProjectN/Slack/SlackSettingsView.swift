@@ -241,13 +241,14 @@ struct SlackSettingsView: View {
 
 /// Each agent's private channel, created by ProjectN's app and signed with the agent's name and emoji.
 struct AgentSlackChannelsSection: View {
+    @ViewState private var confirmOneChannel = false
     @EnvironmentObject var slack: SlackConnector
     @EnvironmentObject var agents: AgentHarness
 
     var body: some View {
         GroupBox("Agent channels") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Every agent gets its own private channel, named after it (#project-manager…), with you invited. Whatever you write there goes to that agent — no need to mention it — and it answers signed with its name and emoji. Renaming an agent renames its channel. Change the emoji in Settings → Agents → General.")
+                Text("You write to the coordinator in its channel; it hands the work out, and every agent reports there, signed with its name and emoji. An agent you want to write to directly can have its own private channel: turn it on here. Turning it off archives the channel in Slack (its history is kept).")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(agents.profiles) { p in
                     HStack(spacing: 10) {
@@ -258,6 +259,8 @@ struct AgentSlackChannelsSection: View {
                                 Text(err).font(.caption).foregroundStyle(.red).lineLimit(2)
                             } else if let name = p.slackChannelName {
                                 Text("#\(name) · \(p.slackEmoji)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            } else if !p.ownSlackChannel {
+                                Text("Through the coordinator").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 Text(p.enabled ? (slack.settings.enabled ? "Channel will be created when Slack connects" : "Slack is off") : "Agent is off — no channel")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -267,9 +270,25 @@ struct AgentSlackChannelsSection: View {
                         if let id = p.slackChannelID, let team = slack.teamID {
                             Button("Open in Slack") { NSWorkspace.shared.open(URL(string: "slack://channel?team=\(team)&id=\(id)")!) }
                         }
+                        Toggle("Own channel", isOn: Binding(get: { p.ownSlackChannel }, set: { on in
+                            guard var fresh = agents.profile(p.id) else { return }
+                            fresh.ownSlackChannel = on
+                            agents.saveProfile(fresh)
+                        }))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .help("Its own Slack channel")
                     }
                 }
                 HStack {
+                    let others = agents.profiles.filter { $0.slackChannelID != nil && $0.id != slack.mainAgent?.id }
+                    if let main = slack.mainAgent, !others.isEmpty {
+                        Button("Use Only #\(main.slackChannelName ?? SlackRouter.channelName(for: main.name))…") { confirmOneChannel = true }
+                            .confirmationDialog("Archive \(others.count) agent channel(s)?", isPresented: $confirmOneChannel) {
+                                Button("Archive and Use One Channel") { slack.useOneChannel() }
+                            } message: {
+                                Text("\(others.compactMap(\.slackChannelName).map { "#" + $0 }.joined(separator: ", "))\n\nTheir history stays in Slack. Daily and weekly schedules will report in \(main.name)'s channel.")
+                            }
+                    }
                     Spacer()
                     Button("Sync Channels Now") { slack.syncAgentChannels() }
                         .disabled({ if case .connected = slack.status { return false }; return true }())

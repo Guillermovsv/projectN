@@ -26,6 +26,11 @@ struct AgentHarnessTests {
     HEAD=$(printf '%s\n' "$PROMPT" | sed -n '/^## Request/,/^## [^R]/p'); [ -n "$HEAD" ] || HEAD="$PROMPT"
     case "$HEAD" in *CRASH*) echo "fake crash"; exit 3;; esac
     case "$HEAD" in *SLOW*) sleep 30;; esac
+    case "$HEAD" in *USAGELIMIT*)
+      D="$CLAUDE_CONFIG_DIR/projects/fake"; mkdir -p "$D"
+      printf '{"type":"user","message":{"role":"user","content":"x"}}\\n{"type":"assistant","isApiErrorMessage":true,"message":{"id":"l-%s","role":"assistant","content":[{"type":"text","text":"You have hit your limit, resets 5pm"}]}}\\n' "$SID" >> "$D/$SID.jsonl"
+      sleep 60;;
+    esac
     D="$CLAUDE_CONFIG_DIR/projects/fake"; mkdir -p "$D"; F="$D/$SID.jsonl"
     printf '{"type":"user","message":{"role":"user","content":"x"}}\\n' >> "$F"
     printf '{"type":"assistant","message":{"id":"m-%s-%s","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"RESULT-%s: 1. Arreglar login"}],"usage":{"input_tokens":10,"output_tokens":5}}}\\n' "$MODE" "$$" "$MODE" >> "$F"
@@ -55,6 +60,8 @@ struct AgentHarnessTests {
 
     final class PostLog {
         var items: [(channel: String, thread: String?, text: String)] = []
+        /// Messages edited in place (a request's status message).
+        var edits: [String] = []
         func texts(thread: String) -> [String] { items.filter { $0.thread == thread }.map(\.text) }
         var all: String { items.map(\.text).joined(separator: "\n---\n") }
     }
@@ -119,6 +126,8 @@ struct AgentHarnessTests {
         let slack = SlackConnector()
         let posts = PostLog()
         slack.sender = { channel, thread, text in posts.items.append((channel, thread, text)) }
+        slack.updater = { _, _, text in posts.edits.append(text) }
+        slack.boardInterval = 0.1
         slack.attach(store: store, harness: harness)
         var s = SlackSettings()
         s.authorizedUsers = ["U1"]
@@ -268,7 +277,7 @@ struct AgentHarnessTests {
         // Replies in the original thread: started, then the result.
         try await waitUntil { env.posts.texts(thread: "100.1").contains { $0.contains("RESULT-new") } }
         let thread = env.posts.texts(thread: "100.1")
-        #expect(thread.first?.hasPrefix("▶️ *Project Manager* trabajando en *Demo* — sesión nueva") == true)
+        #expect(thread.first?.contains("· Demo\n🔄 *Project Manager*:") == true)   // its status message, edited from here on
         #expect(thread.last?.contains("RESULT-new: 1. Arreglar login") == true)
         #expect(env.harness.task(t.id)?.delivered == true)
 
