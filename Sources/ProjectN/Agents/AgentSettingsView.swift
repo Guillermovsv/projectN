@@ -360,8 +360,6 @@ struct AgentEditor: View {
             }
         } header: {
             Text("What it may do")
-        } footer: {
-            Text("What it may do without asking is set below.").font(.caption).foregroundStyle(.secondary)
         }
         Section {
             Toggle(isOn: $draft.autoMode) {

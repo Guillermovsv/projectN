@@ -78,7 +78,7 @@ enum AgentPermission: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .readOnly: return "Reads files and runs read-only commands. Can't change anything."
         case .askBeforeChanges: return "Can edit and run commands, but every change waits for your approval."
-        case .editProject: return "Edits files and runs builds/tests in the project on its own. Deleting, publishing and anything outside the project still ask you."
+        case .editProject: return "Edits files and runs builds/tests in the project on its own. What else needs your approval is set below."
         }
     }
     /// True if the agent may write to the project (serialised per project to avoid conflicting edits).
@@ -101,8 +101,8 @@ enum AgentPermission: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// How much an agent does without asking, on top of its access level. Deleting and admin/system changes always
-/// ask you, at every level.
+/// How much an agent does without asking, on top of its access level. Deleting and admin/system changes ask you at
+/// every level but Full access.
 enum AgentAutonomy: String, Codable, CaseIterable, Identifiable {
     /// Asks about anything unusual: gray-area commands, reads outside the project, network downloads.
     case cautious

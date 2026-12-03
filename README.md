@@ -239,6 +239,10 @@ The editor is split into tabs: **General** (name, role, model, effort, limits) �
 - Agents refuse to run in personal/system folders (home, Desktop, Documents, Downloads, Library, ~/.ssh, …); context files must be inside the project and secret files (.env, keys) are skipped.
 - Results, usage, errors and timeouts are recorded in Settings → Agents → Tasks / Audit Log (`~/.projectn/agents/`). *Run Task…* runs a profile locally without Slack.
 
+- **Several tasks in one project**: an agent can take independent tasks in the same project at once (*In the same project*, 2 for the developer). The first works in the project; the others each get their own copy — a git worktree in `.worktrees/` with its own branch, with `node_modules` and `.env` cloned — and are named *Developer #2*… You decide when to merge; a copy that's merged and clean is removed on its own. Without git, tasks take turns.
+- **Which CLI**: Claude Code, Codex or Cursor per agent, per task (Run Task, or the coordinator's `cli`), and which one to continue on when the first reaches its usage limit. Cursor (`cursor-agent`) runs each task in one go, without ProjectN's tools or approvals, so it only edits with Full access.
+- **Doesn't stay stuck**: a session that hangs is interrupted, then started over once with a new session; after that you're told. When the Mac is short on memory, idle sessions close and no new copies start.
+
 ### Autonomy, delegation & approvals (Settings → Agents → Autonomy)
 
 Every tool call of a Claude Code agent passes ProjectN's approval hook (`pn-agent hook`, shipped inside the app) before it runs — enforced in code, not only in the prompt:
@@ -248,6 +252,8 @@ Every tool call of a Claude Code agent passes ProjectN's approval hook (`pn-agen
 | Automatic | reading the project, edits (agents allowed to edit), tests/builds/lint, the agent's own CLI tools, MCP tools that only read | nobody — runs |
 | Gray area | other commands, web fetches, MCP tools that change things | the orchestrating agent (or you — switch in Autonomy) |
 | **Always you** | **deleting anything** (files, folders, branches, packages, records, posts — inside the project too), publishing, deploying, pushing, sending, anything outside the project folder, sudo | you: Slack **Aprobar / Rechazar** buttons, a reply in the thread, or Settings → Agents → Tasks |
+
+**Full access** (agent editor → Access → Autonomy) never asks, in ProjectN or Slack: the agent also deletes, publishes and changes things on its own. Only deleting outside its project (or the whole project or its `.git`), administrator commands and erasing or shutting down the Mac are refused.
 
 - **Delegation**: agents with *Can delegate* (the Project Manager by default) get ProjectN's MCP tools `list_agents`, `delegate_task`, `wait_for_tasks`, `get_task`, `answer_request`, `request_review`, `cancel_task`. Delegated tasks are new sessions of the chosen agent; their progress appears in the same Slack thread. Limits: delegation depth and tasks per request.
 - **Questions go up**: any agent can call `ask`; it reaches the agent that delegated the task, or you (answer in the Slack thread). The session continues with the answer.
@@ -272,7 +278,7 @@ Uses **Socket Mode** (an outbound connection from your Mac, no public server). I
 
 Replies go **straight into the conversation** (turn on *Reply in threads* if you prefer threads); answer questions, approvals (*aprobar* / *rechazar*) and "which project?" by just writing. Not naming a project keeps the one you were talking about with that agent.
 
-**A channel per agent**: ProjectN's app creates a private channel for every agent, named after it (*Project Manager* → `#project-manager`), and invites you. Whatever you write there goes to that agent — no need to mention it — and it answers signed with its own name and emoji (set the emoji in Settings → Agents → General). Renaming an agent renames its channel; new agents get one automatically. Schedules can report to the agent's channel. Needs the scopes `groups:read`, `groups:write`, `chat:write.customize` (in the manifest).
+**One channel**: you write to the coordinator in its private channel (`#project-manager`) — no need to mention it — and every agent reports there, signed with its own name and emoji. Each request has one status message that's edited as its agents move; only approvals, questions, errors and the answer are new messages. An agent you want to write to directly can have its own channel (Settings → Integrations → Agent channels). *Use Only #project-manager…* archives the others.
 
 **Files**: attach images, PDFs, Markdown or any other file to your message (with or without text) and the agent gets them. ProjectN downloads them (up to 10 per message, 50 MB each), saves them in the task's project under `.slack-files/` (git-ignored) and adds their paths to the instruction; files sent as the answer to an agent's question reach that session the same way. Needs the scope `files:read` (in the manifest — existing apps: add it under *OAuth & Permissions* and reinstall; *Check Connection* tells you if it's missing).
 

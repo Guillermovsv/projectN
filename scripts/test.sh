@@ -18,6 +18,9 @@ if [ -d "$testing_frameworks/Testing.framework" ]; then
     -Xlinker -rpath -Xlinker "$developer_dir/Library/Developer/usr/lib"
   )
 fi
+# The 27.2 Command Line Tools find their own testing macros only every other run: point at them.
+testing_macros="$developer_dir/usr/lib/swift/host/plugins/testing"
+if [ -d "$testing_macros" ]; then testing_flags+=(-Xswiftc -plugin-path -Xswiftc "$testing_macros"); fi
 
 # Never let tests see your real ~/.projectn: give the whole run a throw-away home.
 export PROJECTN_HOME="${TMPDIR%/}/projectn-tests-$$-$RANDOM"

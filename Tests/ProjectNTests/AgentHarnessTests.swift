@@ -236,7 +236,7 @@ struct AgentHarnessTests {
         #expect(t.instruction.contains("secret.pdf: Slack returned a sign-in page"))
         #expect((try? String(contentsOf: saved, encoding: .utf8)) == "PNGDATA")
         #expect(FileManager.default.fileExists(atPath: URL(fileURLWithPath: env.project.path).appendingPathComponent(".slack-files/.gitignore").path))
-        #expect(env.posts.texts(thread: "910.1").contains { $0.contains("secret.pdf") && $0.contains("files:read") })
+        try await waitUntil { env.posts.texts(thread: "910.1").contains { $0.contains("secret.pdf") && $0.contains("files:read") } }
     }
 
     @Test func acceptanceProjectManagerFromSlack() async throws {
