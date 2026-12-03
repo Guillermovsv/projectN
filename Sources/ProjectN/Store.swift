@@ -400,7 +400,13 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Workspaces in the order you were last in them (⌘K). Unlike the sidebar's order it follows every switch.
+    private(set) var visitedWorkspaces: [UUID] = []
+
     func selectSpace(_ sid: UUID, in wid: UUID) {
+        if visitedWorkspaces.isEmpty, let from = state.ui.selectedWorkspaceID { visitedWorkspaces = [from] }
+        visitedWorkspaces.removeAll { $0 == wid }
+        visitedWorkspaces.insert(wid, at: 0)
         state.ui.selectedWorkspaceID = wid
         state.ui.selectedSpaceID = sid
         updateWorkspace(wid) { $0.expanded = true }

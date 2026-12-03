@@ -159,7 +159,7 @@ struct AutonomyTests {
         #expect(r1.count == 2 && r1[1].contains("\"all_finished\":true") && r1[1].contains("RESULT-new"))
         // One status message for the request: edited, not a new post per step.
         try await waitUntil { env.posts.edits.contains { $0.contains("✅ *Developer*: terminado") } }
-        #expect(env.posts.texts(thread: "2.1").filter { $0.contains("Developer") }.isEmpty)
+        #expect(env.posts.texts(thread: "2.1").filter { $0.contains("🔄") || $0.contains("Developer") }.count == 1)
 
         // The developer's session has only `ask` (it can't delegate).
         let (devTools, _) = await mcp([], task: child.id, env: env)

@@ -140,6 +140,24 @@ final class NavigationModel: ObservableObject {
     @Published var settingsTab: SettingsView.Tab?
     /// "Add Project from GitHub…" sheet (menu, ⇧⌘O, sidebar).
     @Published var showAddFromGitHub = false
+    /// The ⌘K workspace switcher, and ⌘K pressed again while it's open (moves to the next one).
+    @Published var showSwitcher = false
+    @Published var switcherStep = 0
+    private weak var focusBeforeSwitcher: NSResponder?
+
+    func openSwitcher() {
+        if showSwitcher { switcherStep += 1; return }
+        focusBeforeSwitcher = NSApp.keyWindow?.firstResponder
+        showSwitcher = true
+    }
+
+    /// Cancelled: typing goes back to where it was (a terminal, the chat box). Not when you went somewhere else: that
+    /// terminal is no longer on screen.
+    func closeSwitcher(cancelled: Bool = true) {
+        showSwitcher = false
+        if cancelled, let r = focusBeforeSwitcher as? NSView, let w = r.window { DispatchQueue.main.async { w.makeFirstResponder(r) } }
+        focusBeforeSwitcher = nil
+    }
 
     /// Workspaces (projects → spaces → panes), Agents (agents → their tasks) or Office (running panes as pixel-art
     /// characters). Remembered across launches.
@@ -228,6 +246,7 @@ struct RootView: View {
         GeometryReader { geo in
             content(maxPanelWidth: maxPanelWidth(windowWidth: geo.size.width))
         }
+        .overlay { if nav.showSwitcher { WorkspaceSwitcherView() } }
         .background(Color.appWindow)
         .background(TrafficLightsAligner())
         .preferredColorScheme(AppTheme.current.dark ? .dark : .light)
@@ -361,6 +380,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut("2", modifiers: [.command, .control])
             Button("Office View") { nav.switchMode(.office) }
                 .keyboardShortcut("3", modifiers: [.command, .control])
+            Button("Go to Workspace…") { nav.openSwitcher() }
+                .keyboardShortcut("k", modifiers: [.command])
             Divider()
             Button(panel.visible ? "Hide Right Panel" : "Show Right Panel") { panel.toggle() }
                 .keyboardShortcut("0", modifiers: [.command, .option])
