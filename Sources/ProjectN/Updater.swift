@@ -467,7 +467,7 @@ final class UpdateModel: ObservableObject {
 /// or an update ready to install. Opens the Updates panel.
 struct UpdatesButton: View {
     @EnvironmentObject var updates: UpdateModel
-    @State private var show = false
+    @ViewState private var show = false
 
     var body: some View {
         Button { show.toggle() } label: {
@@ -529,9 +529,9 @@ struct UpdatesButton: View {
 
 struct UpdatesPanel: View {
     @EnvironmentObject var updates: UpdateModel
-    @State private var confirmRestart = false
-    @State private var showLog = false
-    @State private var showChanges = false
+    @ViewState private var confirmRestart = false
+    @ViewState private var showLog = false
+    @ViewState private var showChanges = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -722,7 +722,7 @@ struct UpdatesPanel: View {
 /// One change in the Updates list: its title; open it to see the description, sha, author, date and GitHub link.
 struct ExpandableCommitRow: View {
     let commit: UpdateModel.Commit
-    @State private var open = false
+    @ViewState private var open = false
 
     var body: some View {
         let c = commit

@@ -9,7 +9,7 @@ struct AssistantView: View {
     @EnvironmentObject var panel: RightPanelModel
     /// In the floating window (it draws its own title bar).
     var inWindow = false
-    @State private var draft = ""
+    @ViewState private var draft = ""
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -329,7 +329,7 @@ struct AssistantOrbButton: View {
     /// Talking over the answer interrupts it (the mic is open during the answer).
     var canInterrupt = false
     let action: () -> Void
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         Button(action: action) {

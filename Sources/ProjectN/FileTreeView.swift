@@ -107,7 +107,7 @@ struct FileTreeView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var panel: RightPanelModel
     @StateObject private var model = FileTreeModel()
-    @State private var pickedProjectID: UUID?
+    @ViewState private var pickedProjectID: UUID?
     private let refreshTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     /// Projects offered in the picker: the workspace's, or all projects on the Overview.
@@ -243,7 +243,7 @@ private struct FileRow: View {
     let expanded: Bool
     let selected: Bool
     let root: String
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         HStack(spacing: 5) {

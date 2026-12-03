@@ -32,10 +32,10 @@ struct OfficeDetailView: View {
     @Environment(\.modeActive) private var active
     @StateObject private var controller = OfficeController()
     /// The web view is only created once the Office is first opened.
-    @State private var opened = false
+    @ViewState private var opened = false
     /// The character whose terminal floats over the office. Kept here because working/idle changes aren't
     /// published app-wide: the timer refreshes it.
-    @State private var floating: OfficeAgent?
+    @ViewState private var floating: OfficeAgent?
     private let refresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -116,8 +116,8 @@ private struct OfficeTerminalWindow: View {
     @AppStorage("officeTerminalHeight") private var height: Double = 460
     @AppStorage("officeTerminalX") private var offsetX: Double = 0
     @AppStorage("officeTerminalY") private var offsetY: Double = 0
-    @State private var move: CGSize = .zero
-    @State private var grow: CGSize = .zero
+    @ViewState private var move: CGSize = .zero
+    @ViewState private var grow: CGSize = .zero
 
     private static let minSize = CGSize(width: 380, height: 240)
 
@@ -228,7 +228,7 @@ struct OfficeSidebar: View {
     @EnvironmentObject var nav: NavigationModel
     @Environment(\.modeActive) private var active
     var onHide: () -> Void
-    @State private var agents: [OfficeAgent] = []
+    @ViewState private var agents: [OfficeAgent] = []
     private let refresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {

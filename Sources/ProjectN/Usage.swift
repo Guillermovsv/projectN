@@ -326,7 +326,7 @@ func usageColor(_ percent: Double) -> Color {
 struct UsageMeters: View {
     @EnvironmentObject var usage: UsageModel
     let tools: [Tool]
-    @State private var showDetails = false
+    @ViewState private var showDetails = false
 
     var body: some View {
         if let first = tools.first {

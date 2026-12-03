@@ -9,10 +9,10 @@ struct SpaceView: View {
     let workspaceID: UUID
     let spaceID: UUID
 
-    @State private var mouseMonitor: Any?
-    @State private var keyMonitor: Any?
-    @State private var renamingPane: Pane?
-    @State private var renamingSpace = false
+    @ViewState private var mouseMonitor: Any?
+    @ViewState private var keyMonitor: Any?
+    @ViewState private var renamingPane: Pane?
+    @ViewState private var renamingSpace = false
 
     private var workspace: Workspace? { store.workspace(workspaceID) }
     private var space: Space? { store.space(spaceID, in: workspaceID) }
@@ -254,7 +254,7 @@ struct PaneView: View {
     var isMaximized = false
     var onToggleMaximize: () -> Void = {}
     let onRename: () -> Void
-    @State private var dropTargeted = false
+    @ViewState private var dropTargeted = false
 
     var body: some View {
         let runtime = store.runtimes[pane.id]

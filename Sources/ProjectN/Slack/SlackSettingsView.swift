@@ -11,12 +11,12 @@ struct IntegrationsSettingsView: View {
 struct SlackSettingsView: View {
     @EnvironmentObject var slack: SlackConnector
     @EnvironmentObject var agents: AgentHarness
-    @State private var appToken = ""
-    @State private var botToken = ""
-    @State private var usersText = ""
-    @State private var channelsText = ""
-    @State private var showSetup = false
-    @State private var hasTokens = false
+    @ViewState private var appToken = ""
+    @ViewState private var botToken = ""
+    @ViewState private var usersText = ""
+    @ViewState private var channelsText = ""
+    @ViewState private var showSetup = false
+    @ViewState private var hasTokens = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

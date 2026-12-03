@@ -6,15 +6,15 @@ struct SidebarView: View {
     @EnvironmentObject var store: Store
     var onHide: () -> Void
 
-    @State private var showNewWorkspace = false
-    @State private var newWorkspacePreselect: Set<UUID> = []
+    @ViewState private var showNewWorkspace = false
+    @ViewState private var newWorkspacePreselect: Set<UUID> = []
     @EnvironmentObject var nav: NavigationModel
     @EnvironmentObject var panel: RightPanelModel
-    @State private var renaming: RenameTarget?
-    @State private var confirmDelete: Workspace?
-    @State private var editProjects: IDBox?
-    @State private var showAllWorkspaces = false
-    @State private var showAllProjects = false
+    @ViewState private var renaming: RenameTarget?
+    @ViewState private var confirmDelete: Workspace?
+    @ViewState private var editProjects: IDBox?
+    @ViewState private var showAllWorkspaces = false
+    @ViewState private var showAllProjects = false
     @AppStorage("sidebar.hideInactiveWorkspaces") private var hideInactive = false
 
     private let workspaceLimit = 5
@@ -306,7 +306,7 @@ struct SidebarRow<Content: View>: View {
     let isSelected: Bool
     let indent: Int
     @ViewBuilder var content: () -> Content
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         HStack(spacing: 7) { content() }
@@ -386,7 +386,7 @@ struct ChromeButtonStyle: ButtonStyle {
 
     private struct StyledBody: View {
         let configuration: Configuration
-        @State private var hovering = false
+        @ViewState private var hovering = false
 
         var body: some View {
             configuration.label

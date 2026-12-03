@@ -117,8 +117,8 @@ struct AgentsSidebar: View {
     @EnvironmentObject var nav: NavigationModel
     @EnvironmentObject var panel: RightPanelModel
     var onHide: () -> Void
-    @State private var creating = false
-    @State private var choosingPack = false
+    @ViewState private var creating = false
+    @ViewState private var choosingPack = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -277,7 +277,7 @@ struct StarterPackPicker: View {
     var onAdded: (UUID) -> Void
     var onCancel: (() -> Void)?
     /// Pack names ticked; nil until the user changes something = every missing agent.
-    @State private var picked: Set<String>?
+    @ViewState private var picked: Set<String>?
 
     var body: some View {
         let missing = Set(agents.missingStarterAgents.map(\.name))
@@ -687,7 +687,7 @@ private struct AgentTaskView: View {
     @EnvironmentObject var agents: AgentHarness
     @EnvironmentObject var store: Store
     let task: AgentTask
-    @State private var showResult = false
+    @ViewState private var showResult = false
 
     var body: some View {
         let runtime = task.paneID.flatMap { store.runtimes[$0] }
@@ -768,9 +768,9 @@ private struct AgentMessageBox: View {
     let profile: AgentProfile
     let task: AgentTask?
     let onNewTask: (UUID) -> Void
-    @State private var text = ""
-    @State private var projectID: UUID?
-    @State private var error: String?
+    @ViewState private var text = ""
+    @ViewState private var projectID: UUID?
+    @ViewState private var error: String?
 
     private var liveRuntime: TerminalSession? {
         guard let t = task, t.status.isActive, let p = t.paneID, let rt = store.runtimes[p], rt.isRunning else { return nil }

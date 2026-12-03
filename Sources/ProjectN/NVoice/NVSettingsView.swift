@@ -185,10 +185,10 @@ struct HotkeyRecorderRow: View {
 
 struct GeneralSettingsView: View {
     @ObservedObject var s = NVoiceSettings.shared
-    @State private var axTrusted = HotkeyMonitor.hasAccessibility(prompt: false)
-    @State private var inputOK = HotkeyMonitor.hasInputMonitoring()
-    @State private var diag = ""
-    @State private var micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    @ViewState private var axTrusted = HotkeyMonitor.hasAccessibility(prompt: false)
+    @ViewState private var inputOK = HotkeyMonitor.hasInputMonitoring()
+    @ViewState private var diag = ""
+    @ViewState private var micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
 
     var body: some View {
         Form {
@@ -286,10 +286,10 @@ struct PermissionRow: View {
 
 struct AISettingsView: View {
     @ObservedObject var s = NVoiceSettings.shared
-    @State private var testInput = "um so basically I want you to like write me a quick email to the team saying the launch moves to friday I guess"
-    @State private var testOutput = ""
-    @State private var testing = false
-    @State private var cliPath = ""
+    @ViewState private var testInput = "um so basically I want you to like write me a quick email to the team saying the launch moves to friday I guess"
+    @ViewState private var testOutput = ""
+    @ViewState private var testing = false
+    @ViewState private var cliPath = ""
 
     var body: some View {
         Form {
@@ -369,8 +369,8 @@ struct AISettingsView: View {
 struct HistoryView: View {
     @ObservedObject var store = MetricsStore.shared
     @ObservedObject var profiles = ProfileStore.shared
-    @State private var confirmClear = false
-    @State private var editing: DictationRecord?
+    @ViewState private var confirmClear = false
+    @ViewState private var editing: DictationRecord?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

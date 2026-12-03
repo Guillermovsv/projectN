@@ -333,11 +333,11 @@ struct AddFromGitHubSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @StateObject private var model = GitHubConnectModel()
-    @State private var query = ""
-    @State private var selection: String?
-    @State private var folder = ""
-    @State private var working = false
-    @State private var error: String?
+    @ViewState private var query = ""
+    @ViewState private var selection: String?
+    @ViewState private var folder = ""
+    @ViewState private var working = false
+    @ViewState private var error: String?
     @FocusState private var fieldFocused: Bool
 
     private var filtered: [GitHubRepo] {

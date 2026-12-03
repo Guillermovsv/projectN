@@ -4,7 +4,7 @@ import SwiftUI
 /// Pointing-hand cursor while hovering, balanced push/pop (also undone if the view disappears mid-hover).
 private struct HandCursor: ViewModifier {
     let enabled: Bool
-    @State private var pushed = false
+    @ViewState private var pushed = false
 
     func body(content: Content) -> some View {
         content
@@ -23,7 +23,7 @@ private struct HoverHighlight: ViewModifier {
     var inset: CGFloat
     var highlight: Bool
     @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
+    @ViewState private var hovering = false
 
     func body(content: Content) -> some View {
         content
@@ -59,7 +59,7 @@ struct HoverButtonStyle: ButtonStyle {
     private struct StyledBody: View {
         let configuration: Configuration
         @Environment(\.isEnabled) private var isEnabled
-        @State private var hovering = false
+        @ViewState private var hovering = false
 
         var body: some View {
             configuration.label

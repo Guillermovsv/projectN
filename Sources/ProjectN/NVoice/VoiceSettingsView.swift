@@ -11,9 +11,9 @@ struct VoiceSettingsView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var voice = NVoiceController.shared
     @ObservedObject private var voiceSettings = NVoiceSettings.shared
-    @State private var section: Section = .general
-    @State private var standaloneRunning = NVoiceController.shared.standaloneRunning
-    @State private var canPaste = HotkeyMonitor.hasAccessibility(prompt: false)
+    @ViewState private var section: Section = .general
+    @ViewState private var standaloneRunning = NVoiceController.shared.standaloneRunning
+    @ViewState private var canPaste = HotkeyMonitor.hasAccessibility(prompt: false)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

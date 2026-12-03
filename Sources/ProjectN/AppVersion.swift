@@ -27,7 +27,7 @@ enum AppVersion {
 
 /// Small version line under Settings / Appearance in the sidebar. Click copies it.
 struct VersionTag: View {
-    @State private var copied = false
+    @ViewState private var copied = false
 
     var body: some View {
         Text(copied ? "Copied" : AppVersion.label)

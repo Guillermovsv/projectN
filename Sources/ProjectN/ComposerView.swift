@@ -74,17 +74,17 @@ struct ComposerView: View, Equatable {
     let workspaceID: UUID
     let runtime: TerminalSession?
 
-    @State private var focused = false
-    @State private var focusTrigger = 0
-    @State private var showMentions = false
-    @State private var mentionQuery = ""
-    @State private var attachments: [URL]
-    @State private var recipients: [Store.PaneRef]
-    @State private var marks: [BrowserMark]
-    @State private var hasText: Bool
-    @State private var compact = false
+    @ViewState private var focused = false
+    @ViewState private var focusTrigger = 0
+    @ViewState private var showMentions = false
+    @ViewState private var mentionQuery = ""
+    @ViewState private var attachments: [URL]
+    @ViewState private var recipients: [Store.PaneRef]
+    @ViewState private var marks: [BrowserMark]
+    @ViewState private var hasText: Bool
+    @ViewState private var compact = false
     /// The agent shows a question or a menu and is waiting for your answer.
-    @State private var waiting: Bool
+    @ViewState private var waiting: Bool
 
     init(state: Store.ComposerState, pane: Pane, workspaceID: UUID, runtime: TerminalSession?) {
         self.state = state

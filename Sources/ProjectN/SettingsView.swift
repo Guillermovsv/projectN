@@ -168,10 +168,10 @@ struct AppearanceSettingsView: View {
 struct AccountsSettingsView: View {
     @EnvironmentObject var store: Store
     @StateObject private var model = AccountsModel()
-    @State private var authCommand: AuthCommand?
-    @State private var newKeyName = ""
-    @State private var newKeyValue = ""
-    @State private var confirmSignOut: AccountProvider?
+    @ViewState private var authCommand: AuthCommand?
+    @ViewState private var newKeyName = ""
+    @ViewState private var newKeyValue = ""
+    @ViewState private var confirmSignOut: AccountProvider?
 
     struct AuthCommand: Identifiable {
         let id = UUID()
@@ -329,7 +329,7 @@ struct AuthTerminalSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let command: String
-    @State private var session: TerminalSession?
+    @ViewState private var session: TerminalSession?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -361,10 +361,10 @@ struct AuthTerminalSheet: View {
 // MARK: - MCP
 
 struct MCPServersView: View {
-    @State private var servers: [MCPServer] = MCPConfig.load()
-    @State private var editing: EditTarget?
-    @State private var installPkg = ""
-    @State private var importing = false
+    @ViewState private var servers: [MCPServer] = MCPConfig.load()
+    @ViewState private var editing: EditTarget?
+    @ViewState private var installPkg = ""
+    @ViewState private var importing = false
     @StateObject private var installer = NPMInstaller()
 
     struct EditTarget: Identifiable {
@@ -454,11 +454,11 @@ struct MCPServersView: View {
 
 struct MCPServerEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State var server: MCPServer
+    @ViewState var server: MCPServer
     let originalName: String?
     let onSave: () -> Void
-    @State private var argsText: String
-    @State private var envText: String
+    @ViewState private var argsText: String
+    @ViewState private var envText: String
 
     init(server: MCPServer, originalName: String?, onSave: @escaping () -> Void) {
         _server = State(initialValue: server)
@@ -604,8 +604,8 @@ struct ToolsSettingsView: View {
 struct MCPImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onImported: ([String]) -> Void
-    @State private var text = ""
-    @State private var singleName = ""
+    @ViewState private var text = ""
+    @ViewState private var singleName = ""
 
     private var parsed: Result<[(name: String, entry: [String: Any])], Error> {
         Result { try MCPConfig.parseImport(text, singleName: singleName) }

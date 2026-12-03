@@ -126,7 +126,7 @@ struct PromptInput: NSViewRepresentable {
 /// Latest prompt given to an agent, pinned above its terminal. Click to see it in full.
 struct LastPromptBar: View {
     let prompt: String?
-    @State private var showFull = false
+    @ViewState private var showFull = false
 
     var body: some View {
         HStack(spacing: 6) {

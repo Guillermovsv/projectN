@@ -55,7 +55,7 @@ struct AutoMenu: View {
 /// Small "AUTO" capsule shown in the header while Complete is on; flashes the last answer it gave.
 struct AutoBadge: View {
     @ObservedObject var runtime: TerminalSession
-    @State private var now = Date()
+    @ViewState private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {

@@ -81,7 +81,7 @@ struct ActivityView: View {
 private struct AgentRow: View {
     @EnvironmentObject var store: Store
     let entry: Store.AgentEntry
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         if let rt = entry.runtime {

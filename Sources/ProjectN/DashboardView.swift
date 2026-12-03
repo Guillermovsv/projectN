@@ -6,7 +6,7 @@ struct DashboardView: View {
     @EnvironmentObject var store: Store
     @Environment(\.sidebarVisible) private var sidebarVisible
     @Environment(\.showSidebar) private var showSidebar
-    @State private var showNewWorkspace = false
+    @ViewState private var showNewWorkspace = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,7 +93,7 @@ struct TopBar<Content: View>: View {
 struct WorkspaceCard: View {
     @EnvironmentObject var store: Store
     let workspace: Workspace
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         let running = store.runningCount(in: workspace)
@@ -135,7 +135,7 @@ struct WorkspaceCard: View {
 
 struct NewWorkspaceTile: View {
     var action: () -> Void
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         Button(action: action) {
@@ -177,8 +177,8 @@ struct ProjectRow: View {
 struct NewWorkspaceSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var selected: Set<UUID>
+    @ViewState private var name = ""
+    @ViewState private var selected: Set<UUID>
 
     init(preselected: Set<UUID>) {
         _selected = State(initialValue: preselected)
@@ -280,7 +280,7 @@ struct WorkspaceProjectsSheet: View {
 struct RenameSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
-    @State var text: String
+    @ViewState var text: String
     let onSave: (String) -> Void
 
     init(title: String, initial: String, onSave: @escaping (String) -> Void) {

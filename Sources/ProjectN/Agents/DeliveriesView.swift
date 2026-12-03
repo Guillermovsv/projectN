@@ -12,7 +12,7 @@ struct DeliveriesPage: View {
     @Environment(\.showSidebar) private var showSidebar
     @AppStorage("deliveryListWidth") private var listWidth: Double = 290
     @AppStorage("deliveryFilterAll") private var showAll = false
-    @State private var showRules = false
+    @ViewState private var showRules = false
 
     var body: some View {
         let all = agents.deliveries
@@ -171,10 +171,10 @@ private struct DeliveryDetail: View {
     @EnvironmentObject var nav: NavigationModel
     @AppStorage("deliveryForYouWidth") private var sideWidth: Double = 310
     let delivery: Delivery
-    @State private var expanded: Set<String> = []
-    @State private var allTasks = false
-    @State private var autoDecisions: [AutoDecision] = []
-    @State private var showActions = false
+    @ViewState private var expanded: Set<String> = []
+    @ViewState private var allTasks = false
+    @ViewState private var autoDecisions: [AutoDecision] = []
+    @ViewState private var showActions = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -606,13 +606,13 @@ private struct DeliveryDetail: View {
 private struct ForYouPanel: View {
     @EnvironmentObject var agents: AgentHarness
     let delivery: Delivery
-    @State private var reply = ""
-    @State private var sent: String?
-    @State private var confirmCleanup = false
-    @State private var cleanupLog: [String] = []
-    @State private var cleaning = false
-    @State private var pendingCommand: String?
-    @State private var commandOutput: String?
+    @ViewState private var reply = ""
+    @ViewState private var sent: String?
+    @ViewState private var confirmCleanup = false
+    @ViewState private var cleanupLog: [String] = []
+    @ViewState private var cleaning = false
+    @ViewState private var pendingCommand: String?
+    @ViewState private var commandOutput: String?
 
     var body: some View {
         let r = delivery.record

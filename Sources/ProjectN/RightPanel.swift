@@ -177,7 +177,7 @@ private struct RailButton: View {
     let badge: Int
     let shortcut: String
     let action: () -> Void
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         Button(action: action) {
@@ -212,7 +212,7 @@ struct ColumnResizeHandle: View {
     let range: ClosedRange<Double>
     /// +1 when dragging right grows the column (left sidebar), -1 when it shrinks it (right panel).
     let direction: Double
-    @State private var start: Double?
+    @ViewState private var start: Double?
 
     var body: some View {
         Rectangle()

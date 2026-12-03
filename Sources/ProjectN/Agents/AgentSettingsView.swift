@@ -6,8 +6,8 @@ struct AgentsSettingsView: View {
     @EnvironmentObject var agents: AgentHarness
     @EnvironmentObject var store: Store
     @EnvironmentObject var nav: NavigationModel
-    @State private var section: Section = .profiles
-    @State private var selection: UUID?
+    @ViewState private var section: Section = .profiles
+    @ViewState private var selection: UUID?
 
     enum Section: String, CaseIterable, Identifiable {
         case profiles = "Profiles", tasks = "Tasks", autonomy = "Autonomy", audit = "Audit Log"
@@ -94,9 +94,9 @@ struct AgentsSettingsView: View {
         }
     }
 
-    @State private var confirmDelete = false
-    @State private var creatingWithAI = false
-    @State private var choosingPack = false
+    @ViewState private var confirmDelete = false
+    @ViewState private var creatingWithAI = false
+    @ViewState private var choosingPack = false
 
     private func newProfile() -> UUID {
         var p = AgentProfile(name: "New Agent", role: "Developer", model: "claude-sonnet-5-5", effort: "medium",
@@ -114,16 +114,16 @@ struct AgentEditor: View {
     @EnvironmentObject var agents: AgentHarness
     @EnvironmentObject var store: Store
     @ObservedObject private var catalog = ModelCatalog.shared
-    @State private var draft: AgentProfile
-    @State private var contextText: String
-    @State private var cliText: String
-    @State private var zoneText: String
-    @State private var newZoneFolder = ""
-    @State private var runSheet = false
-    @State private var tab: EditorTab = .general
-    @State private var editingSchedule: AgentSchedule?
-    @State private var importingMCP = false
-    @State private var claudeMCP: [ClaudeMCPEntry] = []
+    @ViewState private var draft: AgentProfile
+    @ViewState private var contextText: String
+    @ViewState private var cliText: String
+    @ViewState private var zoneText: String
+    @ViewState private var newZoneFolder = ""
+    @ViewState private var runSheet = false
+    @ViewState private var tab: EditorTab = .general
+    @ViewState private var editingSchedule: AgentSchedule?
+    @ViewState private var importingMCP = false
+    @ViewState private var claudeMCP: [ClaudeMCPEntry] = []
     private let original: AgentProfile
 
     enum EditorTab: String, CaseIterable, Identifiable {
@@ -641,7 +641,7 @@ struct AgentEditor: View {
         }
     }
 
-    @State private var runError: String?
+    @ViewState private var runError: String?
 
     private func nextLine(_ s: AgentSchedule) -> String {
         var parts: [String] = []
@@ -722,7 +722,7 @@ struct ScheduleEditor: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var slack: SlackConnector
     @Environment(\.dismiss) private var dismiss
-    @State var schedule: AgentSchedule
+    @ViewState var schedule: AgentSchedule
     let profile: AgentProfile
     let onSave: (AgentSchedule) -> Void
 
@@ -812,9 +812,9 @@ struct RunTaskSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let profile: AgentProfile
-    @State private var projectID: UUID?
-    @State private var instruction = ""
-    @State private var error: String?
+    @ViewState private var projectID: UUID?
+    @ViewState private var instruction = ""
+    @ViewState private var error: String?
 
     var body: some View {
         let allowed = store.state.projects.filter { profile.mayAccess($0.id) }
@@ -853,7 +853,7 @@ struct RunTaskSheet: View {
 struct AgentTasksView: View {
     @EnvironmentObject var agents: AgentHarness
     @EnvironmentObject var nav: NavigationModel
-    @State private var expanded: UUID?
+    @ViewState private var expanded: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -941,7 +941,7 @@ struct AgentTasksView: View {
 }
 
 struct AuditLogView: View {
-    @State private var lines: [String] = AuditLog.readRecent()
+    @ViewState private var lines: [String] = AuditLog.readRecent()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -968,7 +968,7 @@ struct AuditLogView: View {
 struct RequestRow: View {
     @EnvironmentObject var agents: AgentHarness
     let request: AgentRequest
-    @State private var answer = ""
+    @ViewState private var answer = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

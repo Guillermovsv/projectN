@@ -73,7 +73,7 @@ final class OverlayController {
 struct OverlayView: View {
     @ObservedObject var model: OverlayModel
     var onClick: () -> Void
-    @State private var spin = false
+    @ViewState private var spin = false
 
     private var isActive: Bool { model.phase != .idle }
     private var accent: [Color] {

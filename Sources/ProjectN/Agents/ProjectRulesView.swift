@@ -7,11 +7,11 @@ struct ProjectRulesSheet: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var agents: AgentHarness
     @Environment(\.dismiss) private var dismiss
-    @State var projectID: UUID?
-    @State private var tab = 0
-    @State private var refresh = 0
-    @State private var autoDecisions: [AutoDecision] = []
-    @State private var showActions = false
+    @ViewState var projectID: UUID?
+    @ViewState private var tab = 0
+    @ViewState private var refresh = 0
+    @ViewState private var autoDecisions: [AutoDecision] = []
+    @ViewState private var showActions = false
 
     private var projects: [Project] { store.state.projects.filter { $0.id != Store.coordinationProjectID && $0.exists } }
     private var project: Project? { projectID.flatMap { store.project($0) } ?? projects.first }

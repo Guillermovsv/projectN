@@ -565,7 +565,7 @@ private struct BrowserTabChip: View {
     @ObservedObject var tab: BrowserTab
     let model: BrowserModel
     let selected: Bool
-    @State private var hover = false
+    @ViewState private var hover = false
 
     var body: some View {
         HStack(spacing: 5) {

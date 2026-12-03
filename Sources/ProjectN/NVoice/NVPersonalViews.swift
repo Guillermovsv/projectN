@@ -7,9 +7,9 @@ struct CorrectionView: View {
     let record: DictationRecord
     var onDone: () -> Void
 
-    @State private var text: String
-    @State private var learned: ProfileStore.Learned?
-    @State private var copyFixed = true
+    @ViewState private var text: String
+    @ViewState private var learned: ProfileStore.Learned?
+    @ViewState private var copyFixed = true
 
     /// Enhanced dictations are corrected on the original transcript — the AI rewrite isn't the speech engine's mistake.
     private var source: String { record.enhanced ? (record.rawText ?? record.text) : record.text }
@@ -86,13 +86,13 @@ struct CorrectionView: View {
 
 struct PeopleView: View {
     @ObservedObject var store = ProfileStore.shared
-    @State private var locales: [Locale] = []
-    @State private var newTerm = ""
-    @State private var newHeard = ""
-    @State private var newReplacement = ""
-    @State private var confirmDelete = false
-    @State private var newPersonName = ""
-    @State private var addingPerson = false
+    @ViewState private var locales: [Locale] = []
+    @ViewState private var newTerm = ""
+    @ViewState private var newHeard = ""
+    @ViewState private var newReplacement = ""
+    @ViewState private var confirmDelete = false
+    @ViewState private var newPersonName = ""
+    @ViewState private var addingPerson = false
 
     private var p: Profile { store.active }
 
