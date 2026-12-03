@@ -218,6 +218,8 @@ struct AppSettings: Codable, Equatable {
     var claudeDefaults = LaunchOptions()
     var codexDefaults = LaunchOptions()
     var cursorDefaults = LaunchOptions()
+    /// What each CLI's own config said last time (by tool): a difference means you changed it inside a session.
+    var cliConfigSeen: [String: LaunchOptions] = [:]
     /// Built-in NVoice dictation (hold fn anywhere to talk, text is pasted at the cursor).
     var voiceEnabled: Bool = true
     /// Show NVoice's waveform icon in the macOS menu bar (person, language, mic, correct last dictation).
@@ -258,6 +260,7 @@ struct AppSettings: Codable, Equatable {
         claudeDefaults = (try? c.decode(LaunchOptions.self, forKey: .claudeDefaults)) ?? d.claudeDefaults
         codexDefaults = (try? c.decode(LaunchOptions.self, forKey: .codexDefaults)) ?? d.codexDefaults
         cursorDefaults = (try? c.decode(LaunchOptions.self, forKey: .cursorDefaults)) ?? d.cursorDefaults
+        cliConfigSeen = (try? c.decode([String: LaunchOptions].self, forKey: .cliConfigSeen)) ?? [:]
         voiceEnabled = (try? c.decode(Bool.self, forKey: .voiceEnabled)) ?? d.voiceEnabled
         voiceMenuBarIcon = (try? c.decode(Bool.self, forKey: .voiceMenuBarIcon)) ?? d.voiceMenuBarIcon
         sleepIdleMinutes = (try? c.decode(Int.self, forKey: .sleepIdleMinutes)) ?? d.sleepIdleMinutes

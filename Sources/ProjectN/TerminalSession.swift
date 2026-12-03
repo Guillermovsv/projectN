@@ -417,12 +417,17 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         view.send(txt: text)
     }
 
+    private var nextSlashCommand = DispatchTime.now()
+
     /// Types slash commands (e.g. "/model claude-opus-5-5") into the running agent, one after another.
     func runSlashCommands(_ commands: [String]) {
+        // After the ones still being typed: two quick changes used to end up on one line ("/effort medium/effort low").
+        let start = max(nextSlashCommand, .now())
+        nextSlashCommand = start + 2.2 * Double(commands.count)
         for (i, cmd) in commands.enumerated() {
             // Give Claude time to finish the previous command (e.g. /model saves settings) before typing the next.
             let t = 2.2 * Double(i)
-            DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: start + t) { [weak self] in
                 guard let self, self.isRunning else { return }
                 self.view.send(txt: cmd)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in

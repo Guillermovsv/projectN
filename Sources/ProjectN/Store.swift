@@ -530,13 +530,9 @@ final class Store: ObservableObject {
         var pane = Pane(tool: tool, projectID: pid)
         let used = Set(state.workspaces.flatMap { $0.spaces.flatMap { $0.panes.map(paneTitle) } })
         pane.title = PaneNames.pick(avoiding: used)
-        let defaults: LaunchOptions? = switch tool {
-        case .claude: settings.claudeDefaults
-        case .codex: settings.codexDefaults
-        case .cursor: settings.cursorDefaults
-        case .terminal: nil
-        }
-        if var d = defaults {
+        adoptCLIChoice(tool)
+        if tool != .terminal {
+            var d = defaults(for: tool)
             if let o = options {
                 d.model = o.model ?? d.model
                 d.effort = o.effort ?? d.effort
@@ -719,18 +715,12 @@ final class Store: ObservableObject {
         // Claude can switch model and effort inside the running session (/model, /effort) — no restart, no reload.
         if stored.tool == .claude, options.permission == current.permission, let rt = runtimes[id], rt.isRunning {
             updatePane(id, in: wid) { $0.launchOptions = options }
+            if !stored.isAgentPane { rememberChoice(options, tool: stored.tool) }
             var commands: [String] = []
             if options.model != current.model, let m = options.model { commands.append("/model \(m)") }
             // Re-assert effort after a model switch too (Claude may apply that model's own effort setting).
             if let e = options.effort, options.effort != current.effort || options.model != current.model { commands.append("/effort \(e)") }
-            // Claude's /model and /effort also save themselves as your global default in settings.json.
-            // A per-pane change shouldn't do that, so put the previous values back once the commands have run.
-            let settingsFile = SessionDiscovery.claudeConfigDir(settings).appendingPathComponent("settings.json")
-            let before = try? Data(contentsOf: settingsFile)
             rt.runSlashCommands(commands)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2 * Double(commands.count) + 1.5) {
-                Store.restoreClaudeDefaults(file: settingsFile, original: before)
-            }
             return
         }
 
@@ -743,6 +733,7 @@ final class Store: ObservableObject {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         updatePane(id, in: wid) { $0.launchOptions = options }
+        if !stored.isAgentPane { rememberChoice(options, tool: stored.tool) }
         if let (_, updated) = pane(id, in: wid), runtimes[id] != nil || pendingLaunches[id] != nil {
             start(updated, in: wid, resume: true)
         }
@@ -756,6 +747,7 @@ final class Store: ObservableObject {
         if c != settings.claudeDefaults { settings.claudeDefaults = c }
         if x != settings.codexDefaults { settings.codexDefaults = x }
         if k != settings.cursorDefaults { settings.cursorDefaults = k }
+        for t in [Tool.claude, .codex, .cursor] { adoptCLIChoice(t) }
         var st = state
         var changed = false
         for wi in st.workspaces.indices {
@@ -771,24 +763,34 @@ final class Store: ObservableObject {
         if changed { state = st }
     }
 
-    /// Undo only the model / effort keys Claude wrote ("model", "effortLevel", per-model "modelSettings"); keep any other change.
-    nonisolated static func restoreClaudeDefaults(file: URL, original: Data?) {
-        guard let original,
-              let old = try? JSONSerialization.jsonObject(with: original) as? [String: Any],
-              let nowData = try? Data(contentsOf: file),
-              var now = try? JSONSerialization.jsonObject(with: nowData) as? [String: Any] else { return }
-        let keys = ["model", "effortLevel", "modelSettings"]
-        func same(_ a: Any?, _ b: Any?) -> Bool { (a as? NSObject) == (b as? NSObject) }
-        guard keys.contains(where: { !same(old[$0], now[$0]) }) else { return }
-        var rest = now, oldRest = old
-        keys.forEach { rest.removeValue(forKey: $0); oldRest.removeValue(forKey: $0) }
-        if NSDictionary(dictionary: rest).isEqual(to: oldRest) {
-            try? original.write(to: file, options: .atomic)          // nothing else changed: restore byte-for-byte
-        } else {
-            for k in keys { now[k] = old[k] }
-            if let data = try? JSONSerialization.data(withJSONObject: now, options: [.prettyPrinted, .sortedKeys]) {
-                try? data.write(to: file, options: .atomic)
-            }
+    /// New panes start with the model and effort last chosen in any session of that CLI. (Not its permissions.)
+    private func rememberChoice(_ o: LaunchOptions, tool: Tool) {
+        var d = defaults(for: tool)
+        d.model = o.model ?? d.model
+        d.effort = o.effort ?? d.effort
+        if d != defaults(for: tool) { setDefaults(d, for: tool) }
+    }
+
+    /// Picks up a model or effort changed inside a session (/model, /effort): the CLIs save it in their own config.
+    private func adoptCLIChoice(_ tool: Tool) {
+        guard tool != .terminal else { return }
+        let now = LaunchCatalog.resolvedDefaults(tool, settings: settings)
+        if let seen = settings.cliConfigSeen[tool.rawValue] {
+            rememberChoice(LaunchOptions(model: now.model == seen.model ? nil : now.model,
+                                         effort: now.effort == seen.effort ? nil : now.effort), tool: tool)
+        } else if let last = state.workspaces.flatMap(\.spaces).flatMap(\.panes).filter({ $0.tool == tool && !$0.isAgentPane })
+            .max(by: { $0.createdAt < $1.createdAt }) {
+            rememberChoice(last.launchOptions, tool: tool)   // first time: your latest session
+        }
+        if settings.cliConfigSeen[tool.rawValue] != now { settings.cliConfigSeen[tool.rawValue] = now }
+    }
+
+    private func defaults(for tool: Tool) -> LaunchOptions {
+        switch tool {
+        case .claude: settings.claudeDefaults
+        case .codex: settings.codexDefaults
+        case .cursor: settings.cursorDefaults
+        case .terminal: LaunchOptions()
         }
     }
 
