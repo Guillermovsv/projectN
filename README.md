@@ -116,7 +116,7 @@ The line under **Settings** at the bottom of the sidebar shows the build you're 
 | Keys | Action |
 |---|---|
 | ⌘T / ⌘Y / ⌘U | Add a Claude / Codex / Terminal pane to the current space |
-| ⌘K | Go to another workspace or project: ⏎ returns to the previous one, ⌘K again / ↓ moves on, type to search |
+| ⌘K | List of projects, most recent first (you were there, or an agent or terminal was active): ↑↓ and ⏎, click, or type to search |
 | ⌘1…⌘8 | Focus pane N |
 | ⇧⌘W | Close focused pane |
 | ⇧⌘N | New space |

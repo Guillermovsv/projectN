@@ -140,7 +140,7 @@ final class NavigationModel: ObservableObject {
     @Published var settingsTab: SettingsView.Tab?
     /// "Add Project from GitHub…" sheet (menu, ⇧⌘O, sidebar).
     @Published var showAddFromGitHub = false
-    /// The ⌘K workspace switcher, and ⌘K pressed again while it's open (moves to the next one).
+    /// The ⌘K project list, and ⌘K pressed again while it's open (moves to the next one).
     @Published var showSwitcher = false
     @Published var switcherStep = 0
     private weak var focusBeforeSwitcher: NSResponder?
@@ -246,7 +246,7 @@ struct RootView: View {
         GeometryReader { geo in
             content(maxPanelWidth: maxPanelWidth(windowWidth: geo.size.width))
         }
-        .overlay { if nav.showSwitcher { WorkspaceSwitcherView() } }
+        .overlay { if nav.showSwitcher { ProjectSwitcherView() } }
         .background(Color.appWindow)
         .background(TrafficLightsAligner())
         .preferredColorScheme(AppTheme.current.dark ? .dark : .light)
@@ -380,7 +380,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("2", modifiers: [.command, .control])
             Button("Office View") { nav.switchMode(.office) }
                 .keyboardShortcut("3", modifiers: [.command, .control])
-            Button("Go to Workspace…") { nav.openSwitcher() }
+            Button("Go to Project…") { nav.openSwitcher() }
                 .keyboardShortcut("k", modifiers: [.command])
             Divider()
             Button(panel.visible ? "Hide Right Panel" : "Show Right Panel") { panel.toggle() }
