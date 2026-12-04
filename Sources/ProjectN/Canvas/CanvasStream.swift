@@ -63,13 +63,15 @@ enum CanvasStream: Equatable {
 }
 
 /// A site's player filling the background. It can only be clicked while you're interacting with it.
-final class CanvasWebVideo: NSView, WKUIDelegate {
+final class CanvasWebVideo: NSView, WKUIDelegate, WKNavigationDelegate {
     /// How the app names itself to a player that asks who is embedding it (YouTube wants the app's id).
     static let host = "dev.projectn.app"
     let web: WKWebView
     var openLink: ((URL) -> Void)?
     private let isPlayer: Bool
     private var interactive = false
+    /// What was last asked for; sent again once the page has loaded, or it would be lost.
+    private var wanted = (playing: true, sound: false, volume: 1.0)
 
     override var isFlipped: Bool { true }
 
@@ -78,10 +80,14 @@ final class CanvasWebVideo: NSView, WKUIDelegate {
         c.mediaTypesRequiringUserActionForPlayback = []
         // Its own throw-away store: nothing of the background stays behind, or mixes with your browser tabs.
         c.websiteDataStore = .nonPersistent()
+        if case .embed = stream {} else {
+            c.userContentController.addUserScript(WKUserScript(source: Self.pageSound, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         web = WKWebView(frame: .zero, configuration: c)
         if case .embed = stream { isPlayer = true } else { isPlayer = false }
         super.init(frame: .zero)
         web.uiDelegate = self
+        web.navigationDelegate = self
         addSubview(web)
         switch stream {
         case .embed(let url):
@@ -94,12 +100,7 @@ final class CanvasWebVideo: NSView, WKUIDelegate {
             body.use iframe{width:100%;height:100%}</style>
             <iframe src="\(src)" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>
             <script>
-            // A player doesn't always start by itself: ask it to, until it has had time to load.
-            let tries = 0
-            const timer = setInterval(() => {
-              document.querySelector('iframe').contentWindow.postMessage(JSON.stringify({event: 'command', func: 'playVideo', args: []}), '*')
-              if (++tries > 16) clearInterval(timer)
-            }, 700)
+            \(Self.playerScript)
             </script>
             """, baseURL: URL(string: "https://\(Self.host)/"))
         case .page(let url), .media(let url):
@@ -108,6 +109,62 @@ final class CanvasWebVideo: NSView, WKUIDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// Talks to a site's player in the frame: starts it, sets its sound and hears back whether it's paused.
+    static let playerScript = """
+    const frame = document.querySelector('iframe'), site = new URL(frame.src).hostname
+    const want = {playing: true, sound: false, volume: 100}
+    const send = m => frame.contentWindow.postMessage(JSON.stringify(m), '*')
+    const youtube = (func, args = []) => send({event: 'command', func, args})
+    window.pnPlayer = {}
+    function applySound() {
+      if (site.includes('youtube')) { youtube(want.sound ? 'unMute' : 'mute'); youtube('setVolume', [want.volume]) }
+      else if (site.includes('vimeo')) send({method: 'setVolume', value: want.sound ? want.volume / 100 : 0})
+      else if (site.includes('twitch')) {
+        // Twitch takes no messages: only its address says whether it's muted.
+        const u = new URL(frame.src)
+        if (u.searchParams.get('muted') !== String(!want.sound)) { u.searchParams.set('muted', String(!want.sound)); frame.src = u.href }
+      }
+    }
+    function startPlaying() {
+      if (site.includes('youtube')) youtube('playVideo')
+      else if (site.includes('vimeo')) send({method: 'play'})
+    }
+    window.pnSet = (playing, sound, volume) => {
+      const changed = sound !== want.sound || volume !== want.volume
+      Object.assign(want, {playing, sound, volume})
+      if (changed) applySound()
+    }
+    window.pnResume = () => { want.playing = true; startPlaying() }
+    addEventListener('message', e => {
+      if (e.source !== frame.contentWindow) return
+      let d = e.data
+      try { if (typeof d === 'string') d = JSON.parse(d) } catch { return }
+      if (d?.info && typeof d.info === 'object') Object.assign(window.pnPlayer, d.info)
+      if (d?.event === 'onReady') applySound()
+    })
+    // A player doesn't always start by itself, or hear the first request: ask until it has had time to load.
+    let tries = 0
+    const timer = setInterval(() => {
+      if (site.includes('youtube')) send({event: 'listening', id: 1, channel: 'widget'})
+      if (want.playing) startPlaying()
+      if (!site.includes('twitch')) applySound()
+      if (++tries > 16) clearInterval(timer)
+    }, 700)
+    """
+
+    /// Any other page: its videos and sounds follow the setting until you're the one using it.
+    static let pageSound = """
+    (() => {
+      let want = {sound: false, volume: 1}, hands = false
+      const set = m => { if (!hands && m instanceof HTMLMediaElement) { m.muted = !want.sound; m.volume = want.volume } }
+      const all = () => document.querySelectorAll('video,audio').forEach(set)
+      window.pnSet = (playing, sound, volume) => { want = {sound, volume: volume / 100}; all() }
+      window.pnHands = on => { hands = on; all() }
+      window.pnResume = () => document.querySelectorAll('video').forEach(v => v.play().catch(() => {}))
+      document.addEventListener('play', e => set(e.target), true)
+    })()
+    """
 
     override func layout() {
         super.layout()
@@ -122,7 +179,7 @@ final class CanvasWebVideo: NSView, WKUIDelegate {
     /// While interacting, a site's player is shown whole, so none of its controls are cut off.
     func interact(_ on: Bool) {
         interactive = on
-        guard isPlayer else { return }
+        guard isPlayer else { return run("window.pnHands?.(\(on))") }
         web.evaluateJavaScript("document.body?.classList.toggle('use', \(on))", completionHandler: nil)
     }
 
@@ -136,12 +193,29 @@ final class CanvasWebVideo: NSView, WKUIDelegate {
         return nil
     }
 
-    func play(_ on: Bool, sound: Bool) {
+    func play(_ on: Bool, sound: Bool, volume: Double) {
+        wanted = (on, sound, volume)
         web.setAllMediaPlaybackSuspended(!on, completionHandler: nil)
-        // Sites' players start silent so they may start by themselves; sound is asked for afterwards.
-        let call = sound ? "unMute" : "mute"
-        web.evaluateJavaScript("document.querySelector('iframe')?.contentWindow.postMessage(JSON.stringify({event:'command',func:'\(call)',args:[]}),'*')", completionHandler: nil)
+        send()
     }
+
+    /// Starts a video that was left paused.
+    func resume() { run("window.pnResume?.()") }
+
+    /// Whether the player says it's paused (2 is YouTube's word for it).
+    func leftPaused(_ answer: @escaping (Bool) -> Void) {
+        web.evaluateJavaScript("window.pnPlayer?.playerState === 2") { value, _ in answer(value as? Bool == true) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        send()
+        if interactive { interact(true) }
+    }
+
+    // Sites' players start silent so they may start by themselves; sound is asked for afterwards.
+    private func send() { run("window.pnSet?.(\(wanted.playing), \(wanted.sound), \(Int((wanted.volume * 100).rounded())))") }
+
+    private func run(_ script: String) { web.evaluateJavaScript(script, completionHandler: nil) }
 
     func close() {
         web.stopLoading()

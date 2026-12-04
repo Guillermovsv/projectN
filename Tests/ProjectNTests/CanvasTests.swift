@@ -217,6 +217,38 @@ struct CanvasTests {
         #expect(canvas.window(note)?.text == "buy milk")
     }
 
+    @Test func onlyAnotherAppListeningAndPlayingIsACall() {
+        func p(_ pid: pid_t, _ id: String, _ input: Bool, _ output: Bool) -> AudioProcesses.Process { .init(pid: pid, bundleID: id, input: input, output: output) }
+        #expect(AudioProcesses.isCall([p(2, "us.zoom.xos", true, true)], me: 1))
+        #expect(!AudioProcesses.isCall([p(1, "dev.projectn.app", true, true)], me: 1))
+        #expect(!AudioProcesses.isCall([p(2, "com.apple.Music", false, true), p(3, "com.apple.corespeechd", true, false)], me: 1))
+        #expect(!AudioProcesses.isCall([p(4, "com.bearisdriving.BGM.App", true, true)], me: 1))
+    }
+
+    /// A real player, unmuted at volume 0 so nothing is heard. Needs the network: PROJECTN_LIVE_VIDEO=1.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PROJECTN_LIVE_VIDEO"] != nil))
+    func aSitesPlayerTakesTheSoundSetting() async throws {
+        let stream = try #require(CanvasStream.of("https://www.youtube.com/watch?v=G7yik5fiCMY"))
+        let video = CanvasWebVideo(stream)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        video.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        window.contentView?.addSubview(video)
+        window.orderFrontRegardless()
+        defer { video.close(); window.close() }
+        // Asked before the page has loaded, as the canvas does.
+        video.play(true, sound: true, volume: 0)
+        func player() async throws -> String {
+            try await video.web.evaluateJavaScript("JSON.stringify([window.pnPlayer?.muted, window.pnPlayer?.volume, window.pnPlayer?.playerState])") as? String ?? ""
+        }
+        var state = ""
+        for _ in 0..<30 where state != "[false,0,1]" {
+            try await Task.sleep(for: .seconds(1))
+            state = (try? await player()) ?? ""
+        }
+        #expect(state == "[false,0,1]")
+    }
+
     @Test func readsBackgroundAddresses() {
         func embed(_ t: String) -> String? { if case .embed(let u)? = CanvasStream.of(t) { return u.absoluteString }; return nil }
         for t in ["https://www.youtube.com/watch?v=jfKfPfyJRdk", "youtu.be/jfKfPfyJRdk", "https://youtube.com/live/jfKfPfyJRdk?si=x", "https://www.youtube.com/shorts/jfKfPfyJRdk"] {

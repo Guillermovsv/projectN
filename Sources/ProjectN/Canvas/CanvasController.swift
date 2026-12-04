@@ -39,6 +39,8 @@ final class CanvasController: ObservableObject {
     @Published var docksShown = true
     /// The windows step aside so you can use the video behind them.
     @Published private(set) var usingBackground = false
+    /// You paused the background video.
+    @Published var backgroundPaused = false
     @Published var chatShown = UserDefaults.standard.object(forKey: "canvasChatShown") as? Bool ?? true {
         didSet { UserDefaults.standard.set(chatShown, forKey: "canvasChatShown") }
     }
@@ -608,6 +610,12 @@ final class CanvasController: ObservableObject {
         case .url: return file.background.url != nil
         default: return false
         }
+    }
+
+    func toggleBackgroundPause() {
+        let paused = !backgroundPaused
+        backgroundPaused = paused
+        surface?.pauseBackground(paused)
     }
 
     func useBackground(_ on: Bool) {

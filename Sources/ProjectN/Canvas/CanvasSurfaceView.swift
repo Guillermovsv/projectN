@@ -66,6 +66,8 @@ final class CanvasSurfaceView: NSView {
         addSubview(chatLayer)
         addSubview(marquee)
         background.openLink = { [weak controller] in controller?.addBrowser($0.absoluteString) }
+        // Later: the video can stop while SwiftUI is laying out.
+        background.pausedChanged = { [weak controller] paused in DispatchQueue.main.async { controller?.backgroundPaused = paused } }
         controller.surface = self
     }
 
@@ -131,6 +133,8 @@ final class CanvasSurfaceView: NSView {
     }
 
     func applyBackground() { background.apply(controller.file.background) }
+
+    func pauseBackground(_ paused: Bool) { background.setPaused(paused) }
 
     func useBackground(_ on: Bool) {
         if on { stopFlight(); window?.makeFirstResponder(self) }

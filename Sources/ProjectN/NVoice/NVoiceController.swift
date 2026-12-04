@@ -132,7 +132,7 @@ final class NVoiceController: NSObject, ObservableObject {
         }
         lockRetryTimer?.invalidate(); lockRetryTimer = nil
         Diagnostics.log("ProjectN: starting built-in NVoice")
-        AudioDucker.restoreAfterCrash()
+        AudioDucker.restorePending()
         if overlay == nil {
             let o = OverlayController(model: dictation)
             o.onClick = { [weak self] in self?.settings.enhanceEnabled.toggle() }

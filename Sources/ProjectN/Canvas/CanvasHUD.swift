@@ -280,6 +280,34 @@ private struct CanvasPaneRow: View {
     }
 }
 
+/// The background video from the dock: play or pause, sound and volume, and the player itself.
+private struct CanvasVideoControls: View {
+    @ObservedObject var canvas: CanvasController
+    let compact: Bool
+
+    var body: some View {
+        let sound = canvas.file.background.sound == true, volume = canvas.file.background.volume ?? 1
+        HStack(spacing: 4) {
+            button(canvas.backgroundPaused ? "play.fill" : "pause.fill", canvas.backgroundPaused ? "Play the video" : "Pause the video") {
+                canvas.toggleBackgroundPause()
+            }
+            button(sound && volume > 0 ? "speaker.wave.2.fill" : "speaker.slash.fill", sound && volume > 0 ? "Mute the video" : "Play the video's sound") {
+                let on = !(sound && volume > 0)
+                canvas.setBackground { $0.sound = on ? true : nil; if on, $0.volume == 0 { $0.volume = nil } }
+            }
+            // Moving it turns the sound on.
+            Slider(value: Binding(get: { sound ? volume : 0 }, set: { v in canvas.setBackground { $0.volume = v; $0.sound = v > 0 ? true : nil } }), in: 0...1)
+                .controlSize(.mini).frame(width: compact ? 48 : 80).help("Video volume")
+            button("play.rectangle", "All the player's controls (⌥⌘B)") { canvas.useBackground(true) }
+        }
+    }
+
+    private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).frame(width: 24, height: 26).contentShape(Rectangle()) }
+            .buttonStyle(.plain).hoverHighlight(inset: 0).help(help)
+    }
+}
+
 /// Bottom centre: add panes, ask the assistant, inbox, and plan usage under them.
 private struct CanvasDock: View {
     @EnvironmentObject var store: Store
@@ -325,8 +353,8 @@ private struct CanvasDock: View {
             Button { canvas.addNote() } label: { Image(systemName: "note.text").frame(width: 26, height: 26).contentShape(Rectangle()) }
                 .buttonStyle(.plain).hoverHighlight(inset: 0).help("New note")
             if canvas.backgroundCanBeUsed {
-                Button { canvas.useBackground(true) } label: { Image(systemName: "play.rectangle").frame(width: 26, height: 26).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).hoverHighlight(inset: 0).help("Interact with the background video (⌥⌘B)")
+                Divider().frame(height: 18)
+                CanvasVideoControls(canvas: canvas, compact: compact)
             }
         }
         .padding(.horizontal, 8).frame(height: 42)

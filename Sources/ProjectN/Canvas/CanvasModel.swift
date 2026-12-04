@@ -87,6 +87,8 @@ struct CanvasBackground: Codable, Equatable {
     /// The address of a video or stream, played from where it is.
     var url: String?
     var sound: Bool?
+    /// 0…1; nil = full. The Mac's own volume still applies on top.
+    var volume: Double?
     /// Video stops while ProjectN isn't the active app.
     var pauseInBackground = true
 }

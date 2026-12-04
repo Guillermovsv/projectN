@@ -96,8 +96,11 @@ final class CanvasBackgroundView: NSView {
     private(set) var interactive = false
     /// Controls for a video macOS plays itself; only while interactive.
     private var controls: AVPlayerView?
-    /// You paused it while interacting: it stays paused.
-    private var pausedByYou = false
+    /// You paused it, from the dock or while interacting: it stays paused.
+    private(set) var pausedByYou = false {
+        didSet { if pausedByYou != oldValue { pausedChanged?(pausedByYou) } }
+    }
+    var pausedChanged: ((Bool) -> Void)?
     private var wasPlaying = false
     /// A link in a site's player that wants a window of its own.
     var openLink: ((URL) -> Void)?
@@ -137,8 +140,8 @@ final class CanvasBackgroundView: NSView {
         guard on != interactive else { return }
         interactive = on
         if on {
+            wasPlaying = pausedByYou || player.map { $0.timeControlStatus != .paused } ?? false
             pausedByYou = false
-            wasPlaying = player.map { $0.timeControlStatus != .paused } ?? false
             showControls()
         } else {
             // Only if it was playing when you began: otherwise it was paused for you, not by you.
@@ -152,6 +155,21 @@ final class CanvasBackgroundView: NSView {
         webVideo?.interact(on)
         updatePlayback()
         if on, let target = controls ?? webVideo?.web { window?.makeFirstResponder(target) }
+        // A site's player tells whether you left it paused.
+        if !on, let video = webVideo {
+            video.leftPaused { [weak self, weak video] paused in
+                guard let self, paused, !self.interactive, video === self.webVideo else { return }
+                self.pausedByYou = true
+                self.updatePlayback()
+            }
+        }
+    }
+
+    /// Play or pause from the dock.
+    func setPaused(_ paused: Bool) {
+        pausedByYou = paused
+        updatePlayback()
+        if !paused { webVideo?.resume() }
     }
 
     private func showControls() {
@@ -323,9 +341,10 @@ final class CanvasBackgroundView: NSView {
         if interactive { webVideo?.allowPlayback(); return }
         let hidden = window?.occlusionState.contains(.visible) != true || (settings.pauseInBackground && !NSApp.isActive)
         let on = !(hidden || ProcessInfo.processInfo.isLowPowerModeEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        let sound = settings.sound == true
+        let sound = settings.sound == true, volume = min(max(settings.volume ?? 1, 0), 1)
         player?.isMuted = !sound
+        player?.volume = Float(volume)
         if on, !pausedByYou { player?.play() } else { player?.pause() }
-        webVideo?.play(on, sound: sound)
+        webVideo?.play(on && !pausedByYou, sound: sound, volume: volume)
     }
 }

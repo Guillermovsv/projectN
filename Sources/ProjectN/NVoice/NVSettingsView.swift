@@ -225,6 +225,7 @@ struct GeneralSettingsView: View {
                 }
                 Toggle("Play sounds", isOn: $s.playSounds)
                 Toggle("Lower other audio while dictating", isOn: $s.duckAudio)
+                    .help("Never during a call: the volume stays as it is")
                 if s.duckAudio {
                     HStack {
                         Text("Volume while dictating")
