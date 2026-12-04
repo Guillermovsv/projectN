@@ -59,6 +59,7 @@ final class CanvasWindowView: NSView {
     /// 0 = no chat box.
     private var chatHeight = 0.0
     private var wantsChatKeyboard = false
+    private var overlay: CanvasDropOverlay?
     private var pictured: (output: Date, size: CGSize, pixels: Double, theme: String)?
     private var picturing = false
 
@@ -164,11 +165,11 @@ final class CanvasWindowView: NSView {
         buttons.frame = CGRect(x: bounds.width - s.width - 10, y: (Self.headerHeight - s.height) / 2, width: s.width, height: s.height)
         label.trailing = buttons.isHidden ? 12 : s.width + 18
         let chatted = chatHeight > 0 && detail != .chip && detail != .hidden
-        stub.isHidden = !chatted || chatBox != nil
+        stub.isHidden = !chatted || (chatBox != nil && !floatsChat)
         grip.isHidden = !chatted
         if chatted {
             stub.frame = chatFrame
-            chatBox?.frame = chatFrame
+            placeChat()
             grip.frame = CGRect(x: Self.margin, y: chatFrame.minY - CanvasGrip.height / 2 - 1, width: bounds.width - 2 * Self.margin, height: CanvasGrip.height)
         }
         corner.frame = CGRect(x: bounds.width - CanvasCorner.size, y: bounds.height - CanvasCorner.size, width: CanvasCorner.size, height: CanvasCorner.size)
@@ -195,6 +196,7 @@ final class CanvasWindowView: NSView {
         stub.placeholder = info.placeholder
         stub.options = info.options
         if hidden != buttons.isHidden { arrange() }
+        placeChat()
     }
 
     func themeChanged() {
@@ -306,6 +308,62 @@ final class CanvasWindowView: NSView {
         if let w = window, let r = w.firstResponder as? NSView, r.isDescendant(of: v) { w.makeFirstResponder(surface) }
     }
 
+    private var floatsChat: Bool { info.focused && abs(scale - 1) > 0.001 && dragFrame == nil }
+
+    /// In the window at full size; for the focused window at other zooms, over the board and unzoomed (the same chat
+    /// box, at the size it has in a workspace).
+    func placeChat() {
+        guard let box = chatBox else { return }
+        if floatsChat {
+            let slot = convert(chatFrame, to: surface)
+            // Never smaller than it needs to be usable.
+            let height = max(slot.height, CanvasLayout.minChatHeight + 20), width = max(slot.width, 300)
+            var frame = CGRect(x: slot.midX - width / 2, y: slot.maxY - height, width: width, height: height)
+            // Zoomed in past the window's end: it stays on screen while any of the window does.
+            let shown = convert(bounds, to: surface).intersection(surface.bounds)
+            if !shown.isEmpty, frame.maxY > surface.bounds.maxY - 64 { frame.origin.y = max(surface.bounds.maxY - 64 - height, shown.minY) }
+            frame = frame.integral
+            if box.superview !== surface.chatLayer { moveChat(box, to: surface.chatLayer) }
+            if box.frame != frame { box.frame = frame }
+        } else {
+            if box.superview !== self { moveChat(box, to: self) }
+            if box.frame != chatFrame { box.frame = chatFrame }
+        }
+        stub.isHidden = !floatsChat
+    }
+
+    private func moveChat(_ box: NSView, to parent: NSView) {
+        let typing = (window?.firstResponder as? NSView).map { $0.isDescendant(of: box) } ?? false
+        let responder = window?.firstResponder
+        box.removeFromSuperview()
+        if parent === self { addSubview(box, positioned: .below, relativeTo: grip) } else { parent.addSubview(box) }
+        if typing, let responder { window?.makeFirstResponder(responder) }
+    }
+
+    /// While the board moves under it, the floating chat box goes back into its window.
+    func dockChat() {
+        if let box = chatBox, box.superview !== self { moveChat(box, to: self); box.frame = chatFrame; stub.isHidden = true }
+    }
+
+    // MARK: Dropping another window on this one
+
+    func offerDrop(context: Bool, at p: CGPoint) {
+        let o = overlay ?? CanvasDropOverlay()
+        if overlay == nil { addSubview(o); overlay = o }
+        o.frame = bounds
+        o.offersContext = context
+        o.scale = scale
+        o.choose(x: p.x - boardFrame.minX)
+        o.needsDisplay = true
+    }
+
+    var dropAction: CanvasDropAction { overlay?.action ?? .swap }
+
+    func endDrop() {
+        overlay?.removeFromSuperview()
+        overlay = nil
+    }
+
     /// The chat box: real while the window is live.
     func updateChat(_ pane: Pane?, workspaceID: UUID?) {
         chatButton?.isHidden = pane == nil || pane?.tool == .terminal || !controller.chatShown
@@ -319,6 +377,7 @@ final class CanvasWindowView: NSView {
                 if wantsChatKeyboard { focusChat() }
             } else {
                 chatBox?.show(pane, workspaceID: workspaceID, runtime: session, store: store)
+                placeChat()
             }
         } else if let box = chatBox {
             release(box)
@@ -428,7 +487,7 @@ final class CanvasWindowView: NSView {
         if hit is NSButton, hit.isDescendant(of: buttons) || hit.isDescendant(of: card) { return hit }
         let p = convert(point, from: superview)
         if !edges(at: p).isEmpty || onGrip(p) { return self }
-        if isChat(hit) { return hit }
+        if isChat(hit) { return abs(scale - 1) <= 0.001 ? hit : self }
         if hit.isDescendant(of: body), hit !== body, info.focused, isLive { return hit }
         return self
     }
@@ -455,7 +514,7 @@ final class CanvasWindowView: NSView {
             drag = (.chat, [], event.locationInWindow, boardFrame, chatHeight, false)
         } else {
             drag = (.window, e, event.locationInWindow, boardFrame, chatHeight, false)
-            if !stub.isHidden, stub.frame.contains(p), e.isEmpty {
+            if chatHeight > 0, chatFrame.contains(p), e.isEmpty {
                 controller.focus(id, typing: false)
                 focusChat()
                 return
@@ -476,7 +535,11 @@ final class CanvasWindowView: NSView {
             chatHeight = CanvasLayout.chat(d.chat - dy, available: boardFrame.height - Self.headerHeight - 2 * Self.margin)
             arrange(resizing: true)
         case .window:
-            dragFrame = Self.dragged(d.frame, dx: dx, dy: dy, edges: d.edges)
+            var next = Self.dragged(d.frame, dx: dx, dy: dy, edges: d.edges)
+            if !d.edges.isEmpty { next = CanvasLayout.clamp(next, from: d.frame, avoiding: controller.windows.filter { $0.id != id }.map(\.frame)) }
+            dragFrame = next
+            dockChat()
+            if d.edges.isEmpty { surface.hoverDrop(id, at: boardPoint(event)) }
             boardFrame = dragFrame ?? boardFrame
             frame = boardFrame
             // The terminal takes its new size once, when you let go.
@@ -485,6 +548,11 @@ final class CanvasWindowView: NSView {
             corner.frame.origin = CGPoint(x: bounds.width - CanvasCorner.size, y: bounds.height - CanvasCorner.size)
             if chatHeight > 0 { arrange(resizing: true) }
         }
+    }
+
+    private func boardPoint(_ e: NSEvent) -> CGPoint {
+        let p = convert(e.locationInWindow, from: nil)
+        return CGPoint(x: boardFrame.minX + p.x - bounds.minX, y: boardFrame.minY + p.y - bounds.minY)
     }
 
     private static func dragged(_ f: CGRect, dx: Double, dy: Double, edges: Edges) -> CGRect {
@@ -520,7 +588,13 @@ final class CanvasWindowView: NSView {
             guard let f = dragFrame else { return }
             dragFrame = nil
             boardFrame = .zero   // placed again, terminal included
-            controller.move(id, to: f)
+            if let drop = surface.takeDrop() {
+                // Back where it was; then it trades places, or hands over what it holds.
+                controller.move(id, to: d.frame)
+                if drop.action == .swap { controller.swap(id, drop.target) } else { controller.share(id, with: drop.target) }
+            } else {
+                controller.move(id, to: f)
+            }
         }
         window?.invalidateCursorRects(for: self)
     }

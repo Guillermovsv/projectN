@@ -85,6 +85,13 @@ final class CanvasBackgroundView: NSView {
     private var looper: AVPlayerLooper?
     private var settings = CanvasBackground()
     private var loadedFile: String?
+    /// The video playing now: a file's name or an address.
+    private var playing: String?
+    private var webVideo: CanvasWebVideo?
+    private var itemWatch: NSKeyValueObservation?
+    private var ended: NSObjectProtocol?
+    private var resolving: Task<Void, Never>?
+    private let problem = NSTextField(labelWithString: "")
     private var loadedPicture: URL?
     private var loadedPixels = 0.0
     private var observers: [NSObjectProtocol] = []
@@ -94,11 +101,15 @@ final class CanvasBackgroundView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         picture.contentsGravity = .resizeAspectFill
+        problem.textColor = .secondaryLabelColor
+        problem.alignment = .center
+        problem.isHidden = true
         dim.backgroundColor = .black
         for l in [gradient, picture, dim] as [CALayer] {
             l.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull(), "opacity": NSNull()]
             layer?.addSublayer(l)
         }
+        addSubview(problem)
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                      NSWindow.didChangeOcclusionStateNotification, .NSProcessInfoPowerStateDidChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -115,6 +126,8 @@ final class CanvasBackgroundView: NSView {
     override func layout() {
         super.layout()
         for l in [gradient, picture, dim, playerLayer].compactMap({ $0 }) { l.frame = bounds }
+        webVideo?.frame = bounds
+        problem.frame = CGRect(x: 20, y: bounds.height * 0.7, width: max(bounds.width - 40, 0), height: 20)
         loadPictureIfNeeded()
     }
 
@@ -132,13 +145,15 @@ final class CanvasBackgroundView: NSView {
         gradient.colors = shades.map(\.cgColor)
         gradient.startPoint = CGPoint(x: 0, y: 1)
         gradient.endPoint = CGPoint(x: 1, y: 0)
-        dim.opacity = b.kind == .image || b.kind == .video ? Float(b.dim) : 0
+        dim.opacity = b.kind == .image || b.kind == .video || b.kind == .url ? Float(b.dim) : 0
+        // A page sits above the layers, so it's dimmed by showing the black behind it.
+        webVideo?.alphaValue = 1 - b.dim
         if pictureURL == nil { picture.contents = nil }
-        if b.kind != .video || b.file != loadedFile { stopVideo() }
+        if wanted != playing { stopVideo() }
         loadedFile = b.file
         if pictureURL != loadedPicture { loadedPixels = 0; loadedPicture = pictureURL }
         loadPictureIfNeeded()
-        if b.kind == .video, player == nil, window != nil { startVideo() }
+        if wanted != nil, playing == nil, window != nil { startVideo() }
         updatePlayback()
     }
 
@@ -168,16 +183,50 @@ final class CanvasBackgroundView: NSView {
         ] as CFDictionary)
     }
 
+    private var wanted: String? {
+        switch settings.kind {
+        case .video: return settings.file
+        case .url: return settings.url
+        default: return nil
+        }
+    }
+
     private func startVideo() {
-        guard let file = settings.file else { return }
-        let item = AVPlayerItem(url: CanvasBackgroundFiles.dir.appendingPathComponent(file))
+        guard let wanted else { return }
+        playing = wanted
+        if settings.kind == .video { return play(CanvasBackgroundFiles.dir.appendingPathComponent(wanted)) }
+        guard let stream = CanvasStream.of(wanted) else { return report("That address can't be played") }
+        resolving = Task { [weak self] in
+            let found = await CanvasStream.resolve(stream)
+            guard let self, !Task.isCancelled, self.playing == wanted else { return }
+            if case .media(let url) = found { self.play(url) } else { self.show(found) }
+            self.updatePlayback()
+        }
+    }
+
+    private func play(_ url: URL) {
+        let item = AVPlayerItem(url: url)
         let k = window?.backingScaleFactor ?? 1
         if bounds.width > 0 { item.preferredMaximumResolution = CGSize(width: bounds.width * k, height: bounds.height * k) }
-        item.preferredForwardBufferDuration = 2
+        item.preferredForwardBufferDuration = url.isFileURL ? 2 : 6
         let player = AVQueuePlayer()
         player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
-        looper = AVPlayerLooper(player: player, templateItem: item)
+        if url.isFileURL {
+            looper = AVPlayerLooper(player: player, templateItem: item)
+        } else {
+            // From the network: started again at its end, if it has one (a live stream doesn't).
+            player.insert(item, after: nil)
+            player.actionAtItemEnd = .none
+            ended = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak player] _ in
+                MainActor.assumeIsolated { player?.seek(to: .zero); player?.play() }
+            }
+            itemWatch = item.observe(\.status) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                let why = item.error?.localizedDescription ?? "It can't be played"
+                DispatchQueue.main.async { self?.report("This video can't be played: " + why) }
+            }
+        }
         let l = AVPlayerLayer(player: player)
         l.videoGravity = .resizeAspectFill
         l.frame = bounds
@@ -186,17 +235,42 @@ final class CanvasBackgroundView: NSView {
         playerLayer = l
     }
 
+    private func show(_ stream: CanvasStream) {
+        let v = CanvasWebVideo(stream)
+        v.frame = bounds
+        v.alphaValue = 1 - settings.dim
+        gradient.colors = [NSColor.black.cgColor, NSColor.black.cgColor]
+        addSubview(v, positioned: .below, relativeTo: problem)
+        webVideo = v
+    }
+
+    private func report(_ text: String) {
+        problem.stringValue = text
+        problem.isHidden = false
+    }
+
     private func stopVideo() {
+        resolving?.cancel()
         looper?.disableLooping()
         player?.pause()
         player?.removeAllItems()
         playerLayer?.removeFromSuperlayer()
+        webVideo?.close()
+        if let ended { NotificationCenter.default.removeObserver(ended) }
+        itemWatch = nil
+        ended = nil; resolving = nil; webVideo = nil
         looper = nil; player = nil; playerLayer = nil
+        playing = nil
+        problem.isHidden = true
     }
 
     private func updatePlayback() {
-        guard let player else { return }
+        guard player != nil || webVideo != nil else { return }
         let hidden = window?.occlusionState.contains(.visible) != true || (settings.pauseInBackground && !NSApp.isActive)
-        if hidden || ProcessInfo.processInfo.isLowPowerModeEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { player.pause() } else { player.play() }
+        let on = !(hidden || ProcessInfo.processInfo.isLowPowerModeEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let sound = settings.sound == true
+        player?.isMuted = !sound
+        if on { player?.play() } else { player?.pause() }
+        webVideo?.play(on, sound: sound)
     }
 }

@@ -86,17 +86,18 @@ Every Claude/Codex pane has a chat box under its terminal (hide it from the pane
 
 - **Move around**: scroll or drag the background; pinch or ⌘ + scroll to zoom (10–200 %). Double-click a window to go to it at full size, again to go back. ⌘0 fits everything, ⌘1…⌘8 go to a window, ⌘K to a project's windows.
 - **⌘K** goes to a project's canvas (made the first time you go there), to All panes or to a board of your own. The workspaces follow, and the canvas follows them.
+- **Windows never stack.** Drag one onto another and choose, by which half you drop it on, to **swap places** or to **use it as context**: a pane's recent output is attached to that agent's chat box (a note adds its text, a web page its address); nothing is sent until you send. Resizing stops at the neighbour.
 - **Windows**: drag by the header, resize from the edges or the bottom-right corner. Click one to type in it; scrolling then goes to its terminal. **✕** takes it off the board and the pane keeps running; **⋮** → *Close Pane* ends it.
 - **Chat box**: every agent window has its own, with attachments, @-tags, model, effort, permissions, Auto and send. Drag the bar above it to make it taller or shorter; the bubble button in the header hides it (the one in the dock hides them all).
 - **Web pages and notes** (globe and note buttons in the dock) are windows too. At most 3 pages are live and 4 stay loaded; the others are a picture and reload when you come back.
 - **Several at once**: ⇧-click windows or ⇧-drag around them, then drag any of them to move all, *Tidy* them or take them off (⌫).
 - **Boards** of your own (breadcrumb or ⋯ → *New Board*) hold only what you put on them. **Add panel** puts a pane back on a board; the round logos beside it (or ⌘T / ⌘Y / ⌘I / ⌘U) open new ones, kept in the project's own workspace.
 - **Waiting for you**: a pane that asks something gets an amber border and a card that says what it wants to do, with *Approve once* and *Decline*.
-- **Inbox** shows live who needs you and who's working; click it for the activity monitor.
+- **Inbox** shows live who needs you and who's working; click it for the activity monitor. Beside it, a ring per agent shows how much of your plan is used (click for the details).
 - **Ask N**: ⌥⌘A (or *Talk*, or “Hey N”) runs the conversation right in the dock, with no panel or floating window.
 - **Areas** (left): save the view you're looking at and come back with a click.
 - **Top bar**: always visible, or hidden until you point at the top edge (⌘B). ⇧⌘B hides the docks.
-- **Background** (⋯): blank by default; a theme gradient, or your own image, GIF or video. Video pauses when the window is covered or in Low Power Mode, and (optionally) when ProjectN isn't active.
+- **Background** (⋯): blank by default; a theme gradient, your own image, GIF or video, or a **video from a URL** without downloading it: YouTube, Vimeo or Twitch links (their own players), direct MP4 / HLS (`.m3u8`) streams, or any web page. RTSP and RTMP streams aren't supported. It's silent unless you turn sound on. Video pauses when the window is covered or in Low Power Mode, and (optionally) when ProjectN isn't active.
 
 Memory: at most 6 terminals are live at a time, the ones you can read; the others are a picture of their text, or just a title. Seeing a pane never starts it, and panes shown only as a picture still go to sleep when idle.
 

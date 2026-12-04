@@ -65,6 +65,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <!-- The built-in browser previews local dev servers over plain http -->
     <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
     <key>NSAllowsLocalNetworking</key><true/>
+    <!-- Canvas backgrounds can be a video stream over plain http -->
+    <key>NSAllowsArbitraryLoadsForMedia</key><true/>
   </dict>
 </dict>
 </plist>

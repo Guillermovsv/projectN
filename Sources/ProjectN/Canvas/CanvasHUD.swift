@@ -40,11 +40,11 @@ struct CanvasHUD: View {
                     if !canvas.selection.isEmpty { CanvasSelection(canvas: canvas) }
                     ZStack(alignment: .bottom) {
                         HStack(alignment: .bottom) {
-                            if width > 1250 { extras }
+                            if width > 1500 { extras }
                             Spacer(minLength: 0)
-                            if width > 900 { CanvasZoom(canvas: canvas, view: canvas.view) }
+                            if width > 1180 { CanvasZoom(canvas: canvas, view: canvas.view) }
                         }
-                        CanvasDock(canvas: canvas, compact: width < 1350)
+                        CanvasDock(canvas: canvas, compact: width < 1550)
                     }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 10)
@@ -190,9 +190,12 @@ private struct CanvasOptions<L: View>: View {
                 Button("Blank") { canvas.setBackground { $0.kind = .blank; $0.file = nil } }
                 Button("Theme Gradient") { canvas.setBackground { $0.kind = .theme; $0.file = nil } }
                 Button("Choose Image, GIF or Video…") { canvas.pickBackground() }
+                Button("Video from a URL (YouTube, Stream)…") { canvas.askBackgroundAddress() }
                 Picker("Dim", selection: Binding(get: { canvas.file.background.dim }, set: { v in canvas.setBackground { $0.dim = v } })) {
                     ForEach([0, 0.2, 0.4, 0.6, 0.8], id: \.self) { Text("\(Int($0 * 100)) %").tag($0) }
                 }
+                Toggle("Play the Video's Sound", isOn: Binding(
+                    get: { canvas.file.background.sound == true }, set: { v in canvas.setBackground { $0.sound = v ? true : nil } }))
                 Toggle("Pause Video When ProjectN Isn't Active", isOn: Binding(
                     get: { canvas.file.background.pauseInBackground }, set: { v in canvas.setBackground { $0.pauseInBackground = v } }))
             }
@@ -259,16 +262,16 @@ private struct CanvasDock: View {
     @ViewState private var picking = false
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 8) { add; ask; inbox }
-            if !tools.isEmpty { UsageMeters(tools: tools).scaleEffect(0.85).frame(height: 22).canvasBar(7) }
+        HStack(spacing: 8) {
+            add; ask; inbox
+            if !tools.isEmpty { CanvasUsage(tools: tools).canvasBar() }
         }
         .fixedSize()
     }
 
     private var tools: [Tool] {
-        let live = canvas.liveIDs.compactMap { canvas.locate($0)?.pane.tool }
-        return Tool.allCases.filter { $0.hasUsageMeter && live.contains($0) }
+        let here = Set(canvas.windows.compactMap { canvas.locate($0.id)?.pane.tool })
+        return Tool.allCases.filter { $0.hasUsageMeter && here.contains($0) }
     }
 
     private var add: some View {

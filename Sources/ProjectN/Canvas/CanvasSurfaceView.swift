@@ -34,6 +34,8 @@ final class CanvasSurfaceView: NSView {
     private var settled: DispatchWorkItem?
     private var zoomAnchor = CGPoint.zero
     private let marquee = Marquee()
+    let chatLayer = CanvasChatLayer()
+    private var dropTarget: UUID?
     private var marqueeStart: CGPoint?
     private var published: CFTimeInterval = 0
 
@@ -60,6 +62,8 @@ final class CanvasSurfaceView: NSView {
         world.wantsLayer = true
         stage.addSubview(world)
         marquee.isHidden = true
+        chatLayer.autoresizingMask = [.width, .height]
+        addSubview(chatLayer)
         addSubview(marquee)
         controller.surface = self
     }
@@ -129,6 +133,7 @@ final class CanvasSurfaceView: NSView {
         super.layout()
         background.frame = bounds
         stage.frame = bounds
+        chatLayer.frame = bounds
         if controller.view.viewport != bounds.size {
             // Published: not while SwiftUI is laying out.
             DispatchQueue.main.async { [weak self] in
@@ -143,6 +148,7 @@ final class CanvasSurfaceView: NSView {
     // MARK: Camera
 
     private func setCamera(_ c: CanvasCamera) {
+        windowViews.values.forEach { $0.dockChat() }
         camera = c
         // The zoom readout and minimap follow a gesture a few times a second; `commit` gives them the final value.
         let now = CACurrentMediaTime()
@@ -180,6 +186,7 @@ final class CanvasSurfaceView: NSView {
         let visible = camera.visible(bounds.size)
         if world.bounds != visible { world.bounds = visible }
         sync()
+        windowViews.values.forEach { $0.placeChat() }
         CATransaction.commit()
         if controller.view.camera != camera || controller.board.camera != camera {
             let c = camera
@@ -295,7 +302,7 @@ final class CanvasSurfaceView: NSView {
             }
             let fresh = e.phase == .began || (e.phase.isEmpty && e.momentumPhase.isEmpty && e.timestamp - (scrolling?.at ?? 0) > 0.3)
             if fresh || scrolling == nil {
-                let overFocused = controller.focusedID.flatMap { windowViews[$0] }.map { $0.isLive && hit !== $0 && hit.isDescendant(of: $0) } ?? false
+                let overFocused = controller.focusedID.flatMap { windowViews[$0] }.map { $0.isLive && hit !== $0 && (hit.isDescendant(of: $0) || $0.isChat(hit)) } ?? false
                 scrolling = (overFocused ? .terminal : .board, e.timestamp)
             }
             scrolling?.at = e.timestamp
@@ -367,6 +374,27 @@ final class CanvasSurfaceView: NSView {
     func nudgeSelection(_ d: CGSize?) {
         for id in controller.selection { if let v = windowViews[id] { if let d { v.nudge(d) } else { v.settleNudge() } } }
     }
+
+    /// A window is being dragged with the pointer at `p` (on the board): the one under it offers to take it.
+    func hoverDrop(_ source: UUID, at p: CGPoint) {
+        let target = controller.windows.last { $0.id != source && $0.frame.contains(p) }?.id
+        if target != dropTarget { dropTarget.flatMap { windowViews[$0] }?.endDrop() }
+        dropTarget = target
+        // See-through while it's over another, so both choices can be read.
+        windowViews[source]?.alphaValue = target == nil ? 1 : 0.3
+        if let target { windowViews[target]?.offerDrop(context: controller.canShare(source, with: target), at: p) }
+    }
+
+    func takeDrop() -> (target: UUID, action: CanvasDropAction)? {
+        windowViews.values.forEach { $0.alphaValue = 1 }
+        guard let id = dropTarget, let v = windowViews[id] else { dropTarget = nil; return nil }
+        let action = v.dropAction
+        v.endDrop()
+        dropTarget = nil
+        return (id, action)
+    }
+
+    func chatKeyboard(_ id: UUID) { windowViews[id]?.focusChat() }
 
     func typeInto(_ id: UUID) {
         DispatchQueue.main.async { [weak self] in self?.windowViews[id]?.takeKeyboard() }

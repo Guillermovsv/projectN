@@ -127,7 +127,14 @@ final class CanvasController: ObservableObject {
     }
 
     /// A board that fills itself gets every pane it's missing, and the whole of it is laid out when it starts empty.
+    /// Boards saved when windows could still be stacked are spread out.
+    private func unstack() {
+        let spread = CanvasLayout.separated(windows)
+        if spread != windows { edit { $0.windows = spread } }
+    }
+
     func syncPanes() {
+        unstack()
         guard let store, board.mirrors else { return }
         let only = board.projectID, off = Set(board.hidden ?? []), here = Set(windows.map(\.id))
         let missing = store.state.workspaces.filter { !$0.agentHost }.flatMap { $0.spaces.flatMap(\.panes) }
@@ -216,7 +223,49 @@ final class CanvasController: ObservableObject {
     }
 
     func move(_ id: UUID, to frame: CGRect) {
-        update(id) { $0.frame = CanvasLayout.snap(frame) }
+        let others = windows.filter { $0.id != id }.map(\.frame)
+        update(id) { $0.frame = CanvasLayout.settle(CanvasLayout.snap(frame), avoiding: others) }
+    }
+
+    /// Two windows trade places (and sizes, so nothing ends up on top of anything).
+    func swap(_ a: UUID, _ b: UUID) {
+        edit { board in
+            guard let i = board.windows.firstIndex(where: { $0.id == a }), let j = board.windows.firstIndex(where: { $0.id == b }) else { return }
+            let f = board.windows[i].frame
+            board.windows[i].frame = board.windows[j].frame
+            board.windows[j].frame = f
+        }
+    }
+
+    /// Whether `source` can be handed to `target` as context: only an agent reads it.
+    func canShare(_ source: UUID, with target: UUID) -> Bool {
+        source != target && window(source) != nil && locate(target).map { $0.pane.tool != .terminal } == true
+    }
+
+    /// Puts what `source` holds into `target`'s chat box: a pane's recent output as a file, a note's text, a page's
+    /// address. Nothing is sent until you press send.
+    func share(_ source: UUID, with target: UUID) {
+        guard canShare(source, with: target), let store, let w = window(source) else { return }
+        surface?.flush()
+        let box = store.composer(target)
+        func append(_ s: String) { box.text += (box.text.isEmpty ? "" : "\n") + s }
+        switch w.type {
+        case .pane:
+            guard let (from, _) = locate(source), let file = store.writeHandoff(from: source, in: from.id) else {
+                let alert = NSAlert()
+                alert.messageText = "Nothing to share yet"
+                alert.informativeText = "That pane isn't running, so it has no output to hand over."
+                alert.runModal()
+                return
+            }
+            box.attach([file])
+        case .note: if let t = window(source)?.text, !t.isEmpty { append(t) }
+        case .browser: if let a = window(source)?.text, !a.isEmpty { append("Page: " + a) }
+        }
+        chatShown = true
+        update(target) { $0.chatHidden = nil }
+        focus(target, typing: false)
+        surface?.chatKeyboard(target)
     }
 
     /// Every selected window, by the same amount.
@@ -225,6 +274,8 @@ final class CanvasController: ObservableObject {
             for i in b.windows.indices where selection.contains(b.windows[i].id) {
                 b.windows[i].frame = CanvasLayout.snap(b.windows[i].frame.offsetBy(dx: d.width, dy: d.height))
             }
+            // Whatever they landed on makes room.
+            b.windows = CanvasLayout.separated(b.windows, first: selection)
         }
     }
 
@@ -409,6 +460,7 @@ final class CanvasController: ObservableObject {
             let tidied = CanvasLayout.tidy(b.windows.filter { picked.contains($0.id) }) { locate($0)?.pane.projectID }
             let frames = Dictionary(tidied.map { ($0.id, $0.frame) }, uniquingKeysWith: { a, _ in a })
             for i in b.windows.indices { if let f = frames[b.windows[i].id] { b.windows[i].frame = f } }
+            b.windows = CanvasLayout.separated(b.windows, first: Set(b.windows.map(\.id)).subtracting(picked))
         }
         if picked.count == windows.count { fitAll() }
     }
@@ -544,6 +596,35 @@ final class CanvasController: ObservableObject {
         change(&file.background)
         if let old, old != file.background.file { try? FileManager.default.removeItem(at: CanvasBackgroundFiles.dir.appendingPathComponent(old)) }
         surface?.applyBackground()
+    }
+
+    /// A video or stream from the network: nothing is downloaded or kept.
+    func setBackgroundAddress(_ text: String) -> Bool {
+        guard CanvasStream.of(text) != nil else { return false }
+        setBackground { $0.kind = .url; $0.url = text.trimmingCharacters(in: .whitespacesAndNewlines); $0.file = nil }
+        return true
+    }
+
+    func askBackgroundAddress() {
+        let alert = NSAlert()
+        alert.messageText = "Video from a URL"
+        alert.informativeText = "A YouTube, Vimeo or Twitch link, a video or stream address (MP4, HLS .m3u8), or any web page. It plays from the internet; nothing is downloaded."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        field.placeholderString = "https://www.youtube.com/watch?v=…"
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        if file.background.kind == .url { field.stringValue = file.background.url ?? "" }
+        else if copied.hasPrefix("http"), CanvasStream.of(copied) != nil { field.stringValue = copied }
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Use as Background")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if !setBackgroundAddress(field.stringValue) {
+            let bad = NSAlert()
+            bad.messageText = "That isn't a web address that can be played"
+            bad.informativeText = "Use an address starting with http or https."
+            bad.runModal()
+        }
     }
 
     func pickBackground() {

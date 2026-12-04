@@ -78,12 +78,15 @@ struct CanvasArea: Codable, Equatable, Identifiable {
 }
 
 struct CanvasBackground: Codable, Equatable {
-    enum Kind: String, Codable { case blank, theme, image, video }
+    enum Kind: String, Codable { case blank, theme, image, video, url }
     var kind = Kind.blank
     /// File name in ~/.projectn/backgrounds.
     var file: String?
     /// 0 = as is, 1 = black.
     var dim = 0.4
+    /// The address of a video or stream, played from where it is.
+    var url: String?
+    var sound: Bool?
     /// Video stops while ProjectN isn't the active app.
     var pauseInBackground = true
 }
@@ -195,6 +198,37 @@ enum CanvasLayout {
             for c in candidates.filter({ $0.kind == kind }).prefix(limit) { out[c.id] = .live }
         }
         return out
+    }
+
+    /// A window resized from `old` to `new`, stopped where it would run into another.
+    static func clamp(_ new: CGRect, from old: CGRect, avoiding others: [CGRect]) -> CGRect {
+        var l = new.minX, r = new.maxX, t = new.minY, b = new.maxY
+        for o in others where o.minY < old.maxY && o.maxY > old.minY {
+            if o.minX >= old.maxX - 0.5 { r = min(r, o.minX) }
+            if o.maxX <= old.minX + 0.5 { l = max(l, o.maxX) }
+        }
+        for o in others where o.minX < r && o.maxX > l {
+            if o.minY >= old.maxY - 0.5 { b = min(b, o.minY) }
+            if o.maxY <= old.minY + 0.5 { t = max(t, o.maxY) }
+        }
+        return CGRect(x: l, y: t, width: r - l, height: b - t)
+    }
+
+    /// `frame` if nothing is there, else the free place nearest to it.
+    static func settle(_ frame: CGRect, avoiding others: [CGRect]) -> CGRect {
+        others.contains { $0.intersects(frame) } ? freeSpot(frame.size, near: CGPoint(x: frame.midX, y: frame.midY), avoiding: others) : frame
+    }
+
+    /// No window on top of another. Those in `first` stay where they are; the rest move only if they must.
+    static func separated(_ windows: [CanvasWindow], first: Set<UUID> = []) -> [CanvasWindow] {
+        var placed: [CGRect] = windows.filter { first.contains($0.id) }.map(\.frame)
+        var moved: [UUID: CGRect] = [:]
+        for w in windows where !first.contains(w.id) {
+            let f = settle(w.frame, avoiding: placed)
+            placed.append(f)
+            moved[w.id] = f
+        }
+        return windows.map { w in var out = w; out.frame = moved[w.id] ?? w.frame; return out }
     }
 
     /// The free place nearest to `center` for a new window: there, or beside one of the others.

@@ -216,4 +216,59 @@ struct CanvasTests {
         #expect(!canvas.file.boards.contains { $0.windows.contains { $0.id == two.id } })
         #expect(canvas.window(note)?.text == "buy milk")
     }
+
+    @Test func readsBackgroundAddresses() {
+        func embed(_ t: String) -> String? { if case .embed(let u)? = CanvasStream.of(t) { return u.absoluteString }; return nil }
+        for t in ["https://www.youtube.com/watch?v=jfKfPfyJRdk", "youtu.be/jfKfPfyJRdk", "https://youtube.com/live/jfKfPfyJRdk?si=x", "https://www.youtube.com/shorts/jfKfPfyJRdk"] {
+            #expect(embed(t)?.hasPrefix("https://www.youtube.com/embed/jfKfPfyJRdk?autoplay=1&mute=1") == true || embed(t)?.contains("/embed/jfKfPfyJRdk?enablejsapi=1") == true, "\(t)")
+        }
+        #expect(embed("https://www.youtube.com/playlist?list=PLabc_1")?.contains("/embed/videoseries?") == true)
+        #expect(embed("https://youtu.be/jfKfPfyJRdk?t=90")?.hasSuffix("&start=90") == true)
+        #expect(embed("https://vimeo.com/76979871")?.hasPrefix("https://player.vimeo.com/video/76979871?background=1") == true)
+        #expect(embed("https://www.twitch.tv/somechannel")?.contains("channel=somechannel") == true)
+        // Nothing but an id ever reaches a player's address.
+        #expect(embed("https://www.youtube.com/watch?v=a%22%3E%3Cscript") == nil)
+        #expect(CanvasStream.of("https://example.com/live/index.m3u8?token=1") == .media(URL(string: "https://example.com/live/index.m3u8?token=1")!))
+        #expect(CanvasStream.of("http://192.168.1.5:8000/clip.mp4") == .media(URL(string: "http://192.168.1.5:8000/clip.mp4")!))
+        #expect(CanvasStream.of("https://example.com/cam") == .page(URL(string: "https://example.com/cam")!))
+        for bad in ["", "hello", "rtsp://cam.local/stream", "file:///etc/passwd", "javascript:alert(1)"] { #expect(CanvasStream.of(bad) == nil, "\(bad)") }
+    }
+
+    @Test func windowsNeverStack() {
+        let a = window(0, 0), b = window(100, 100), c = window(2000, 0)
+        let out = CanvasLayout.separated([a, b, c])
+        #expect(out[0].frame == a.frame && out[2].frame == c.frame && !out[1].frame.intersects(a.frame) && !out[1].frame.intersects(c.frame))
+        // The ones just moved keep their place; the others make room.
+        let pushed = CanvasLayout.separated([a, b], first: [b.id])
+        #expect(pushed[1].frame == b.frame && !pushed[0].frame.intersects(b.frame))
+        // Resizing stops at the neighbour.
+        let left = CGRect(x: 0, y: 0, width: 400, height: 300), right = CGRect(x: 420, y: 0, width: 400, height: 300), below = CGRect(x: 0, y: 340, width: 400, height: 300)
+        let grown = CanvasLayout.clamp(CGRect(x: 0, y: 0, width: 700, height: 600), from: left, avoiding: [right, below])
+        #expect(grown == CGRect(x: 0, y: 0, width: 420, height: 340))
+    }
+
+    @Test func draggingOntoAWindowSwapsOrShares() throws {
+        let store = Store()
+        defer { store.terminateAll() }
+        let dir = TestHome.projects.appendingPathComponent("drop-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let p = store.addProject(url: dir), ws = store.createWorkspace(name: "Drop", projectIDs: [p.id])
+        let agent = try #require(store.addPane(tool: .terminal, in: ws.id, space: ws.spaces[0].id))
+        store.updatePane(agent.id, in: ws.id) { $0.tool = .claude }
+        let canvas = CanvasController(url: TestHome.url.appendingPathComponent("canvas-\(UUID()).json"))
+        canvas.adopt(store)
+        canvas.newBoard()
+        canvas.add([agent.id], show: false)
+        let note = canvas.addNote("the checkout is slow")
+        let a = try #require(canvas.window(agent.id)).frame, n = try #require(canvas.window(note)).frame
+        #expect(!a.intersects(n))
+        canvas.swap(agent.id, note)
+        #expect(canvas.window(agent.id)?.frame == n && canvas.window(note)?.frame == a)
+        #expect(canvas.canShare(note, with: agent.id) && !canvas.canShare(agent.id, with: note))
+        canvas.share(note, with: agent.id)
+        #expect(store.composer(agent.id).text == "the checkout is slow")
+        // Dropped on top of another, a window lands beside it.
+        canvas.move(note, to: try #require(canvas.window(agent.id)).frame)
+        #expect(!(try #require(canvas.window(note)).frame.intersects(try #require(canvas.window(agent.id)).frame)))
+    }
 }

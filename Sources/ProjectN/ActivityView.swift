@@ -134,7 +134,7 @@ private struct AgentRowContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
-                Image(systemName: entry.pane.tool.symbol).foregroundStyle(toolColor(entry.pane.tool))
+                ToolIcon(tool: entry.pane.tool, size: 15)
                 Text(title).font(.callout.weight(.medium)).lineLimit(1)
                 if auto {
                     Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(.yellow).help("Auto · Complete")

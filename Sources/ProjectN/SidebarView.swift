@@ -372,10 +372,10 @@ struct PaneDots: View {
     var body: some View {
         HStack(spacing: 2) {
             ForEach(space.panes.prefix(Space.maxPanes)) { p in
-                Image(systemName: p.tool.symbol)
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(store.runtimes[p.id]?.needsInput == true ? Color.yellow
-                                     : (store.runtimes[p.id]?.isRunning == true ? toolColor(p.tool) : Color.secondary.opacity(0.5)))
+                ToolIcon(tool: p.tool, size: 11)
+                    .overlay { if store.runtimes[p.id]?.needsInput == true { Circle().stroke(Color.yellow, lineWidth: 1.5).padding(-1) } }
+                    .opacity(store.runtimes[p.id]?.isRunning == true ? 1 : 0.4)
+                    .grayscale(store.runtimes[p.id]?.isRunning == true ? 0 : 1)
             }
         }
     }

@@ -155,7 +155,7 @@ struct AddPaneMenu: View {
             Button {
                 store.addPane(tool: t, projectID: projectID, in: workspace.id, space: space.id)
             } label: {
-                Label(t.label, systemImage: t.symbol)
+                Label { Text(t.label) } icon: { ToolIcon(tool: t, size: 16) }
             }
         }
     }
@@ -353,9 +353,7 @@ struct PaneHeader: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: pane.tool.symbol)
-                .font(.caption)
-                .foregroundStyle(toolColor(pane.tool))
+            ToolIcon(tool: pane.tool, size: 15)
             Text(store.paneTitle(pane))
                 .font(.callout.weight(isFocused ? .semibold : .regular))
                 .lineLimit(1)
@@ -457,7 +455,7 @@ struct EmptySpaceView: View {
                             store.addPane(tool: t, projectID: projectID, in: workspace.id, space: space.id)
                         } label: {
                             VStack(spacing: 8) {
-                                Image(systemName: t.symbol).font(.title2).foregroundStyle(toolColor(t))
+                                ToolIcon(tool: t, size: 26)
                                 Text(t.label)
                             }
                             .frame(width: 110, height: 80)

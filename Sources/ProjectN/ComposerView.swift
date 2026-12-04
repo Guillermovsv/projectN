@@ -223,7 +223,7 @@ struct ComposerView: View, Equatable {
             HStack(spacing: 6) {
                 ForEach(recipients, id: \.self) { r in
                     if let (_, s, p) = store.paneLocation(r) {
-                        Chip(icon: AnyView(Image(systemName: p.tool.symbol).foregroundStyle(toolColor(p.tool))),
+                        Chip(icon: AnyView(ToolIcon(tool: p.tool, size: 13)),
                              text: "→ \(store.paneTitle(p)) · \(s.name)",
                              tint: Color.appAccent) { state.recipients.removeAll { $0 == r } }
                     }
@@ -337,7 +337,7 @@ struct ComposerView: View, Equatable {
                             focusTrigger += 1
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: p.tool.symbol).foregroundStyle(toolColor(p.tool)).frame(width: 16)
+                                ToolIcon(tool: p.tool, size: 16)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(store.paneTitle(p)).font(.callout)
                                     Text("\(w.name) › \(s.name)").font(.caption).foregroundStyle(.secondary)

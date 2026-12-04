@@ -374,9 +374,7 @@ private struct UsageMeterSegment: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: tool.symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(toolColor(tool))
+            ToolIcon(tool: tool, size: 14)
             if showLabel {
                 Text(tool.label)
                     .font(.caption.weight(.medium))
@@ -499,7 +497,7 @@ struct UsageDetails: View {
 
     private func section(_ tool: Tool, _ u: UsageModel.ToolUsage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(tool.label, systemImage: tool.symbol)
+            Label { Text(tool.label) } icon: { ToolIcon(tool: tool, size: 16) }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(toolColor(tool))
             ForEach(u.windows) { w in
