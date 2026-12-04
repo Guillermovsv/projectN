@@ -186,15 +186,13 @@ struct CanvasTests {
         canvas.syncPanes()
         let mine = { Set(canvas.windows.map(\.id)).intersection([one.id, two.id]) }
         #expect(mine() == [one.id, two.id])
-        // A new pane appears; one you took off stays off until you add it again.
+        // A new pane appears, and none can be taken off: the counts always match.
         let three = try #require(store.addPane(tool: .terminal, in: wa.id, space: wa.spaces[0].id))
         canvas.syncPanes()
         #expect(canvas.window(three.id) != nil)
         canvas.remove(one.id)
         canvas.syncPanes()
-        #expect(canvas.window(one.id) == nil && store.pane(one.id, in: wa.id) != nil)
-        canvas.add([one.id], show: false)
-        #expect(canvas.window(one.id) != nil && canvas.board.hidden?.isEmpty != false)
+        #expect(canvas.window(one.id) != nil)
         // A project's own canvas has only its panes.
         canvas.showProject(b.id)
         #expect(canvas.windows.map(\.id) == [two.id] && canvas.board.projectID == b.id)
@@ -215,6 +213,21 @@ struct CanvasTests {
         canvas.dropClosedPanes()
         #expect(!canvas.file.boards.contains { $0.windows.contains { $0.id == two.id } })
         #expect(canvas.window(note)?.text == "buy milk")
+    }
+
+    @Test func aMovedPanelStaysInsideAndAgainstItsEdge() throws {
+        let area = CGSize(width: 1400, height: 900), size = CGSize(width: 200, height: 40)
+        let corner = CanvasPanel.fraction(of: CGPoint(x: 5000, y: -80), size: size, in: area)
+        #expect(corner == CGPoint(x: 1, y: 0))
+        #expect(CanvasPanel.origin(of: corner, size: size, in: CGSize(width: 900, height: 600)) == CGPoint(x: 700, y: 0))
+        #expect(CanvasPanel.origin(of: corner, size: size, in: CGSize(width: 100, height: 20)) == .zero)
+        let usual = CanvasPanel.defaults([.add: size, .ask: size, .video: size], in: area)
+        #expect(usual[.add] == CGPoint(x: 496, y: 850) && usual[.ask] == CGPoint(x: 704, y: 850) && usual[.video] == CGPoint(x: 1188, y: 48))
+        let canvas = CanvasController(url: TestHome.url.appendingPathComponent("canvas-\(UUID()).json"))
+        canvas.placePanel(.video, at: corner)
+        #expect(try JSONDecoder().decode(CanvasFile.self, from: JSONEncoder().encode(canvas.file)).panels == ["video": corner])
+        canvas.placePanel(.video, at: nil)
+        #expect(canvas.file.panels == nil)
     }
 
     @Test func onlyAnotherAppListeningAndPlayingIsACall() {

@@ -13,7 +13,17 @@ struct CanvasView: View {
             CanvasSurface(store: store)
             CanvasHUD(canvas: canvas)
         }
+        .onAppear {
+            NVoiceController.shared.dictationShownInApp = { [weak nav] in
+                let canvas = CanvasController.shared
+                return NSApp.isActive && nav?.onCanvas == true && !canvas.usingBackground && canvas.surface?.window?.isVisible == true
+            }
+            refreshWidget()
+        }
+        .onChange(of: nav.onCanvas) { refreshWidget() }
+        .onChange(of: canvas.usingBackground) { refreshWidget() }
         .onDisappear {
+            refreshWidget()
             canvas.left(stillCanvas: nav.mode == .canvas, toWorkspaces: nav.mode == .workspaces)
             assistant.leftCanvas()
         }
@@ -26,6 +36,9 @@ struct CanvasView: View {
             }
         }
     }
+
+    /// Once the view is up (or gone), so the answer is about what's on screen.
+    private func refreshWidget() { DispatchQueue.main.async { NVoiceController.shared.refreshWidget() } }
 
     private struct Renamed: Identifiable { let id: UUID }
 }

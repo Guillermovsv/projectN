@@ -86,6 +86,9 @@ final class NVoiceController: NSObject, ObservableObject {
     private var overlay: OverlayController?
     /// What dictation is doing, for the floating widget and for ProjectN's own panels.
     let dictation = OverlayModel()
+    /// ProjectN is showing dictation itself right now (the canvas), so the floating widget stays away.
+    var dictationShownInApp: () -> Bool = { false }
+    private var widgetActive = false
     private var statusItem: NSStatusItem?
     private var bag = Set<AnyCancellable>()
     private var permissionTimer: Timer?
@@ -139,7 +142,8 @@ final class NVoiceController: NSObject, ObservableObject {
             overlay = o
         }
         overlay?.model.enhance = settings.enhanceEnabled
-        overlay?.setVisible(settings.showWidget)
+        widgetActive = true
+        refreshWidget()
 
         if wantMenuBarIcon { setupStatusItem() }
         bindSettings()
@@ -197,7 +201,8 @@ final class NVoiceController: NSObject, ObservableObject {
         bag.removeAll()
         resetWork?.cancel()
         overlay?.model.phase = .idle
-        overlay?.setVisible(false)
+        widgetActive = false
+        refreshWidget()
         removeStatusItem()
         correctionWindow?.close()
         SingleInstance.release()
@@ -236,6 +241,10 @@ final class NVoiceController: NSObject, ObservableObject {
     private func installObserversOnce() {
         guard !observersInstalled else { return }
         observersInstalled = true
+        // In front or not decides whether the canvas or the floating widget shows dictation.
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refreshWidget() }
+        }
         // A launch of the standalone app while we hold the lock: it exits and asks us to show ourselves.
         DistributedNotificationCenter.default().addObserver(forName: SingleInstance.activateNote, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.isOn else { return }
@@ -280,7 +289,7 @@ final class NVoiceController: NSObject, ObservableObject {
             DispatchQueue.main.async { self?.rebuildMenu(enhance: self?.settings.enhanceEnabled ?? false) }
         }.store(in: &bag)
         settings.$enhanceEnabled.sink { [weak self] v in self?.overlay?.model.enhance = v; self?.rebuildMenu(enhance: v) }.store(in: &bag)
-        settings.$showWidget.dropFirst().sink { [weak self] v in self?.overlay?.setVisible(v) }.store(in: &bag)
+        settings.$showWidget.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.refreshWidget() } }.store(in: &bag)
         settings.$widgetPosition.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.overlay?.reposition() } }.store(in: &bag)
         // Switching person or language: download that language's model if needed, refresh the menu.
         profiles.$profiles.map { _ in ProfileStore.shared.activeLocaleIDs }
@@ -646,12 +655,17 @@ final class NVoiceController: NSObject, ObservableObject {
         }
     }
 
+    /// The floating widget: on screen while dictating (or always, if you asked), unless ProjectN is showing it itself.
+    func refreshWidget() {
+        guard let overlay else { return }
+        overlay.setVisible(widgetActive && (settings.showWidget || overlay.model.phase != .idle) && !dictationShownInApp())
+    }
+
     private func setPhase(_ p: DictationPhase) {
         guard let overlay else { return }
         overlay.model.phase = p
         if p == .idle { overlay.model.enhance = settings.enhanceEnabled }
-        if settings.showWidget || p != .idle { overlay.setVisible(true) }
-        if p == .idle && !settings.showWidget { overlay.setVisible(false) }
+        refreshWidget()
         updateStatusIcon(p)
     }
 

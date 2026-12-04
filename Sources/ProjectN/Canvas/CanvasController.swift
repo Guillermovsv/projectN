@@ -37,6 +37,10 @@ final class CanvasController: ObservableObject {
         didSet { UserDefaults.standard.set(barPinned, forKey: "canvasBarPinned") }
     }
     @Published var docksShown = true
+    /// Unlocked, the control panels are dragged instead of used.
+    @Published var panelsLocked = true {
+        didSet { if !panelsLocked { docksShown = true } }
+    }
     /// The windows step aside so you can use the video behind them.
     @Published private(set) var usingBackground = false
     /// You paused the background video.
@@ -140,9 +144,9 @@ final class CanvasController: ObservableObject {
     func syncPanes() {
         unstack()
         guard let store, board.mirrors else { return }
-        let only = board.projectID, off = Set(board.hidden ?? []), here = Set(windows.map(\.id))
+        let only = board.projectID, here = Set(windows.map(\.id))
         let missing = store.state.workspaces.filter { !$0.agentHost }.flatMap { $0.spaces.flatMap(\.panes) }
-            .filter { (only == nil || $0.projectID == only) && !here.contains($0.id) && !off.contains($0.id) }
+            .filter { (only == nil || $0.projectID == only) && !here.contains($0.id) }
         guard !missing.isEmpty else { return }
         // Starting out, or mostly new: lay the whole board out.
         let fresh = missing.count > here.count
@@ -284,7 +288,6 @@ final class CanvasController: ObservableObject {
     }
 
     func add(_ ids: [UUID], show: Bool = true) {
-        edit { b in b.hidden?.removeAll { ids.contains($0) } }
         let new = ids.filter { id in !windows.contains { $0.id == id } }
         new.forEach { place(CanvasWindow(id: $0, frame: CGRect(origin: .zero, size: CanvasLayout.defaultSize))) }
         guard show else { return }
@@ -417,10 +420,15 @@ final class CanvasController: ObservableObject {
         if let space, let pane = store.addPane(tool: tool, projectID: pid, in: home.id, space: space.id) { add([pane.id]) }
     }
 
+    /// A board that fills itself always has every one of its panes; only closing a pane takes it away.
+    func canRemove(_ id: UUID) -> Bool { window(id).map { !(board.mirrors && $0.type == .pane) } ?? false }
+
     /// Off the board; a pane keeps running. A note or page is gone, so a note with something in it asks first.
     func remove(_ id: UUID) { removeAll([id]) }
 
     func removeAll(_ ids: [UUID]) {
+        let ids = ids.filter(canRemove)
+        if ids.isEmpty { return }
         surface?.flush()
         let written = ids.compactMap(window).filter { $0.type == .note && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if !written.isEmpty, !confirm(written.count == 1 ? "Delete this note?" : "Delete these \(written.count) notes?",
@@ -429,7 +437,6 @@ final class CanvasController: ObservableObject {
         selection.subtract(ids)
         ids.forEach { unload($0); snapshots[$0] = nil }
         edit { b in
-            if b.mirrors { b.hidden = (b.hidden ?? []) + b.windows.filter { ids.contains($0.id) && $0.type == .pane }.map(\.id) }
             b.windows.removeAll { ids.contains($0.id) }
         }
     }
@@ -447,7 +454,7 @@ final class CanvasController: ObservableObject {
     func closePane(_ id: UUID) {
         guard let store, let (w, pane) = locate(id) else { return }
         if store.runtimes[id]?.isMidTurnNow == true,
-           !confirm("Close \(store.paneTitle(pane))?", "It's still working. Closing the pane stops it. To only take it off the canvas, use ✕ instead.", "Close Pane") { return }
+           !confirm("Close \(store.paneTitle(pane))?", "It's still working. Closing the pane stops it.", "Close Pane") { return }
         remove(id)
         store.closePane(id, in: w.id)
     }
@@ -592,6 +599,17 @@ final class CanvasController: ObservableObject {
         b.windows.forEach { unload($0.id); snapshots[$0.id] = nil }
         file.boards.removeAll { $0.id == id }
     }
+
+    // MARK: Control panels
+
+    /// `nil` puts it back where it was.
+    func placePanel(_ panel: CanvasPanel, at fraction: CGPoint?) {
+        var places = file.panels ?? [:]
+        places[panel.rawValue] = fraction
+        file.panels = places.isEmpty ? nil : places
+    }
+
+    func resetPanels() { file.panels = nil }
 
     // MARK: Background
 

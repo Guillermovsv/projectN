@@ -298,6 +298,7 @@ final class CanvasBackgroundView: NSView {
         self.player = player
         playerLayer = l
         showControls()
+        startIfInteracting()
     }
 
     private func show(_ stream: CanvasStream) {
@@ -309,6 +310,17 @@ final class CanvasBackgroundView: NSView {
         gradient.colors = [NSColor.black.cgColor, NSColor.black.cgColor]
         addSubview(v, positioned: .below, relativeTo: problem)
         webVideo = v
+        startIfInteracting()
+    }
+
+    /// An address typed while you're using the video: it starts with your sound setting; after that it's yours.
+    private func startIfInteracting() {
+        guard interactive else { return }
+        let sound = settings.sound == true, volume = min(max(settings.volume ?? 1, 0), 1)
+        player?.isMuted = !sound
+        player?.volume = Float(volume)
+        player?.play()
+        webVideo?.play(true, sound: sound, volume: volume)
     }
 
     private func report(_ text: String) {

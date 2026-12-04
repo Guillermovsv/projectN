@@ -121,6 +121,7 @@ struct CanvasAsk: View {
             Image(systemName: dictation.enhance ? "sparkles" : "mic.fill").font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(LinearGradient(colors: dictation.accent, startPoint: .top, endPoint: .bottom))
                 .frame(width: 30, height: 30)
+            // Only as wide as what it says.
             Group {
                 switch dictation.phase {
                 case .recording: Waveform(levels: dictation.levels, colors: dictation.accent)
@@ -132,11 +133,11 @@ struct CanvasAsk: View {
                 case .done: Label("Done", systemImage: "checkmark").fontWeight(.semibold)
                 case .error(let message):
                     Label(message, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
-                        .lineLimit(2).help(message)
+                        .lineLimit(2).frame(width: 220, alignment: .leading).help(message)
                 case .idle: EmptyView()
                 }
             }
-            .frame(width: compact ? 200 : 300, height: 30)
+            .fixedSize().frame(height: 30)
             if dictation.phase == .recording {
                 Button { NVoiceController.shared.toggleDictation() } label: { Image(systemName: "checkmark") }
                     .buttonStyle(ChromeButtonStyle()).help("Finish and paste")

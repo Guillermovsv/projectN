@@ -51,6 +51,7 @@ final class CanvasWindowView: NSView {
     private var chatBox: CanvasChatBox?
     private let stub = CanvasChatStub()
     private var chatButton: NSButton?
+    private var removeButton: NSButton?
     private var browserView: CanvasBrowserView?
     private var noteView: CanvasNoteView?
     private(set) var session: TerminalSession?
@@ -113,6 +114,7 @@ final class CanvasWindowView: NSView {
             b.widthAnchor.constraint(equalToConstant: 22).isActive = true
             buttons.addArrangedSubview(b)
             if symbol == "text.bubble" { chatButton = b }
+            if symbol == "xmark" { removeButton = b }
         }
         chatButton?.isHidden = true
         if kind == .pane { registerForDraggedTypes(FileDrop.pasteboardTypes) }
@@ -366,6 +368,7 @@ final class CanvasWindowView: NSView {
 
     /// The chat box: real while the window is live.
     func updateChat(_ pane: Pane?, workspaceID: UUID?) {
+        removeButton?.isHidden = !controller.canRemove(id)
         chatButton?.isHidden = pane == nil || pane?.tool == .terminal || !controller.chatShown
         if isLive, chatHeight > 0, let pane, let workspaceID, let store = controller.store {
             if chatBox == nil {
@@ -671,7 +674,7 @@ final class CanvasWindowView: NSView {
         }
         _ = item("Rename…") { controller.renaming = id }
         menu.addItem(.separator())
-        _ = item("Take Off the Canvas") { controller.remove(id) }
+        if controller.canRemove(id) { _ = item("Take Off the Canvas") { controller.remove(id) } }
         _ = item("Close Pane") { controller.closePane(id) }
         return menu
     }

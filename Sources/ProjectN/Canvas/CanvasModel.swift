@@ -103,8 +103,6 @@ struct CanvasBoard: Codable, Equatable, Identifiable {
     var all: Bool?
     /// Shows every pane of one project, on its own.
     var projectID: UUID?
-    /// Panes you took off a board that fills itself, so they stay off.
-    var hidden: [UUID]?
 
     /// Keeps itself in step with the workspaces (a board of your own holds what you put on it).
     var mirrors: Bool { all == true || projectID != nil }
@@ -119,6 +117,8 @@ struct CanvasFile: Codable, Equatable {
     /// The board on screen.
     var current: UUID?
     var background = CanvasBackground()
+    /// Control panels you moved, by `CanvasPanel`.
+    var panels: [String: CGPoint]?
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -129,6 +129,7 @@ struct CanvasFile: Codable, Equatable {
         if !boards.contains(where: { $0.all == true }) { boards[0].all = true }
         current = try? c.decode(UUID.self, forKey: .current)
         background = (try? c.decode(CanvasBackground.self, forKey: .background)) ?? CanvasBackground()
+        panels = try? c.decode([String: CGPoint].self, forKey: .panels)
     }
 }
 

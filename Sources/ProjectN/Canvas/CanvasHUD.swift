@@ -5,7 +5,8 @@ struct CanvasHUD: View {
     @ObservedObject var canvas: CanvasController
     @ViewState private var barHovered = false
     @ViewState private var hideBar: DispatchWorkItem?
-    @ViewState private var width = 1400.0
+    @ViewState private var size = CGSize(width: 1400, height: 900)
+    private var width: Double { size.width }
     @EnvironmentObject var assistant: AssistantController
 
     var body: some View {
@@ -41,33 +42,31 @@ struct CanvasHUD: View {
             }
             if canvas.windows.isEmpty { CanvasEmpty(canvas: canvas) }
             if !canvas.docksShown { CanvasFloatingAsk(orb: assistant.orb) }
-            if canvas.docksShown {
-                HStack { CanvasAreas(canvas: canvas).padding(.leading, 8); Spacer(minLength: 0) }
-                VStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    if !canvas.selection.isEmpty { CanvasSelection(canvas: canvas) }
-                    ZStack(alignment: .bottom) {
-                        HStack(alignment: .bottom) {
-                            if width > 1500 { extras }
-                            Spacer(minLength: 0)
-                            if width > 1180 { CanvasZoom(canvas: canvas, view: canvas.view) }
-                        }
-                        CanvasDock(canvas: canvas, compact: width < 1550)
-                    }
-                }
-                .padding(.horizontal, 12).padding(.bottom, 10)
-            }
+            if canvas.docksShown { panels }
+            if !canvas.panelsLocked { VStack { CanvasUnlockedBar(canvas: canvas).padding(.top, 48); Spacer(minLength: 0) } }
         }
-        .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .animation(.easeOut(duration: 0.18), value: barShown)
         .animation(.easeOut(duration: 0.18), value: canvas.docksShown)
+    }
+
+    /// The control panels, each where you put it.
+    private var panels: some View {
+        CanvasPanelsLayout(places: canvas.file.panels ?? [:]) {
+            CanvasAreas(canvas: canvas).canvasPanel(.areas, canvas, in: size)
+            if width > 1500 { extras.canvasPanel(.extras, canvas, in: size) }
+            CanvasDock(canvas: canvas, compact: width < 1550, area: size)
+            CanvasVideoControls(canvas: canvas).canvasBar().canvasPanel(.video, canvas, in: size)
+            if width > 1180 { CanvasZoom(canvas: canvas, view: canvas.view).canvasPanel(.zoom, canvas, in: size) }
+            if !canvas.selection.isEmpty { CanvasSelection(canvas: canvas) }
+        }
+        .coordinateSpace(.named(CanvasPanel.space))
     }
 
     private var extras: some View {
         CanvasOptions(canvas: canvas) { Label("Extras", systemImage: "ellipsis") }
             .padding(.horizontal, 12).frame(height: 32)
             .canvasBar()
-            .padding(.bottom, 6)
     }
 
     private func hover(_ inside: Bool) {
@@ -88,18 +87,21 @@ private extension View {
 
 private let amber = Color(nsColor: CanvasStyle.amber)
 
-/// All that stays on screen while you use the video: the way back.
+/// All that stays on screen while you use the video: the way back, and another address.
 private struct CanvasBackgroundBar: View {
     let canvas: CanvasController
 
     var body: some View {
         VStack {
-            Button { canvas.useBackground(false) } label: {
-                Label("Back to Windows (esc)", systemImage: "rectangle.on.rectangle").fontWeight(.medium).fixedSize()
-                    .padding(.horizontal, 12).frame(height: 30).contentShape(Rectangle())
+            HStack(spacing: 8) {
+                Button { canvas.useBackground(false) } label: {
+                    Label("Back to Windows (esc)", systemImage: "rectangle.on.rectangle").fontWeight(.medium).fixedSize()
+                        .padding(.horizontal, 12).frame(height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).handCursor()
+                .canvasBar()
+                CanvasAddressBar(canvas: canvas)
             }
-            .buttonStyle(.plain).handCursor()
-            .canvasBar()
             .padding(.top, 6)
             Spacer(minLength: 0)
         }
@@ -238,6 +240,8 @@ private struct CanvasOptions<L: View>: View {
                 Toggle("Chat Boxes", isOn: $canvas.chatShown)
                 Toggle("Keep the Top Bar Visible (⌘B)", isOn: $canvas.barPinned)
                 Toggle("Show Docks (⇧⌘B)", isOn: $canvas.docksShown)
+                Toggle("Lock Panels", isOn: $canvas.panelsLocked)
+                Button("Reset Panel Positions") { canvas.resetPanels() }.disabled(canvas.file.panels == nil)
             }
         } label: { label() }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().handCursor()
@@ -280,31 +284,140 @@ private struct CanvasPaneRow: View {
     }
 }
 
-/// The background video from the dock: play or pause, sound and volume, and the player itself.
+/// The background video: play or pause, sound and volume, and the player itself.
 private struct CanvasVideoControls: View {
     @ObservedObject var canvas: CanvasController
-    let compact: Bool
 
     var body: some View {
         let sound = canvas.file.background.sound == true, volume = canvas.file.background.volume ?? 1
         HStack(spacing: 4) {
-            button(canvas.backgroundPaused ? "play.fill" : "pause.fill", canvas.backgroundPaused ? "Play the video" : "Pause the video") {
-                canvas.toggleBackgroundPause()
-            }
-            button(sound && volume > 0 ? "speaker.wave.2.fill" : "speaker.slash.fill", sound && volume > 0 ? "Mute the video" : "Play the video's sound") {
-                let on = !(sound && volume > 0)
-                canvas.setBackground { $0.sound = on ? true : nil; if on, $0.volume == 0 { $0.volume = nil } }
-            }
-            // Moving it turns the sound on.
-            Slider(value: Binding(get: { sound ? volume : 0 }, set: { v in canvas.setBackground { $0.volume = v; $0.sound = v > 0 ? true : nil } }), in: 0...1)
-                .controlSize(.mini).frame(width: compact ? 48 : 80).help("Video volume")
-            button("play.rectangle", "All the player's controls (⌥⌘B)") { canvas.useBackground(true) }
+            Text("Video").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.trailing, 2)
+            if canvas.backgroundCanBeUsed { playback(sound: sound, volume: volume) }
+            CanvasAddress(canvas: canvas, titled: !canvas.backgroundCanBeUsed)
         }
+        .padding(.horizontal, 10).frame(height: 36)
+        .fixedSize()
+    }
+
+    @ViewBuilder private func playback(sound: Bool, volume: Double) -> some View {
+        button(canvas.backgroundPaused ? "play.fill" : "pause.fill", canvas.backgroundPaused ? "Play the video" : "Pause the video") {
+            canvas.toggleBackgroundPause()
+        }
+        button(sound && volume > 0 ? "speaker.wave.2.fill" : "speaker.slash.fill", sound && volume > 0 ? "Mute the video" : "Play the video's sound") {
+            let on = !(sound && volume > 0)
+            canvas.setBackground { $0.sound = on ? true : nil; if on, $0.volume == 0 { $0.volume = nil } }
+        }
+        // Moving it turns the sound on.
+        Slider(value: Binding(get: { sound ? volume : 0 }, set: { v in canvas.setBackground { $0.volume = v; $0.sound = v > 0 ? true : nil } }), in: 0...1)
+            .controlSize(.mini).frame(width: 96).help("Video volume")
+        button("play.rectangle", "All the player's controls (⌥⌘B)") { canvas.useBackground(true) }
     }
 
     private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).frame(width: 24, height: 26).contentShape(Rectangle()) }
             .buttonStyle(.plain).hoverHighlight(inset: 0).help(help)
+    }
+}
+
+/// While you use the video: its address, to type or paste another over it.
+private struct CanvasAddressBar: View {
+    @ObservedObject var canvas: CanvasController
+    @ViewState private var text = ""
+    @ViewState private var refused = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: refused ? "exclamationmark.triangle.fill" : "link").foregroundStyle(refused ? Color.orange : .secondary)
+            TextField("Type or paste a video address, then Return", text: $text)
+                .textFieldStyle(.plain).frame(width: 380)
+                .onSubmit(play)
+                .onExitCommand { canvas.useBackground(false) }
+                .onChange(of: text) { refused = false }
+        }
+        .padding(.horizontal, 10).frame(height: 30)
+        .canvasBar(border: refused ? .orange : .primary.opacity(0.1))
+        .help(refused ? "That isn't a web address that can be played. Use one starting with http or https." : "The address of the video behind the windows")
+        .onAppear { text = current }
+        .onChange(of: current) { text = current }
+    }
+
+    private var current: String { canvas.file.background.kind == .url ? canvas.file.background.url ?? "" : "" }
+
+    private func play() {
+        guard canvas.setBackgroundAddress(text) else { return refused = true }
+        // The keyboard goes back to the board, so esc still leaves the video.
+        canvas.surface?.window?.makeFirstResponder(canvas.surface)
+    }
+}
+
+/// Type or paste the address of the video behind the windows.
+private struct CanvasAddress: View {
+    @ObservedObject var canvas: CanvasController
+    let titled: Bool
+    @ViewState private var shown = false
+
+    var body: some View {
+        Button { shown.toggle() } label: {
+            Group {
+                if titled { Label("Add a URL", systemImage: "link") } else { Image(systemName: "link") }
+            }
+            .fixedSize().padding(.horizontal, titled ? 8 : 0).frame(minWidth: 24, minHeight: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).hoverHighlight(inset: 0).help("Video from a URL")
+        .popover(isPresented: $shown) { CanvasAddressForm(canvas: canvas) { shown = false } }
+    }
+}
+
+private struct CanvasAddressForm: View {
+    let canvas: CanvasController
+    let done: () -> Void
+    @ViewState private var text = ""
+    @ViewState private var refused = false
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Video from a URL").fontWeight(.semibold)
+            HStack(spacing: 6) {
+                TextField("https://www.youtube.com/watch?v=…", text: $text)
+                    .textFieldStyle(.roundedBorder).focused($typing).onSubmit(play)
+                    .onChange(of: text) { refused = false }
+                Button("Play", action: play).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Text(refused ? "That isn't a web address that can be played. Use one starting with http or https."
+                         : "YouTube, Vimeo, Twitch, MP4, HLS (.m3u8) or any web page. Press Return to play.")
+                .font(.caption).foregroundStyle(refused ? Color.orange : .secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12).frame(width: 400)
+        .onAppear {
+            text = canvas.file.background.kind == .url ? canvas.file.background.url ?? "" : ""
+            DispatchQueue.main.async {
+                typing = true
+                // Selected, so typing or ⌘V replaces the old address.
+                DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+            }
+        }
+    }
+
+    private func play() {
+        if canvas.setBackgroundAddress(text) { done() } else { refused = true }
+    }
+}
+
+/// Shown while the panels are unlocked.
+private struct CanvasUnlockedBar: View {
+    @ObservedObject var canvas: CanvasController
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Drag the panels where you want them").fontWeight(.semibold)
+            Button("Reset Positions") { canvas.resetPanels() }.disabled(canvas.file.panels == nil)
+            Button { canvas.panelsLocked = true } label: { Label("Lock", systemImage: "lock.fill") }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12).frame(height: 36)
+        .canvasBar(border: .appAccent.opacity(0.8))
+        .fixedSize()
     }
 }
 
@@ -315,14 +428,14 @@ private struct CanvasDock: View {
     @EnvironmentObject var assistant: AssistantController
     @ObservedObject var canvas: CanvasController
     let compact: Bool
+    let area: CGSize
     @ViewState private var picking = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            add; ask; inbox
-            if !tools.isEmpty { CanvasUsage(tools: tools).canvasBar() }
-        }
-        .fixedSize()
+        add.fixedSize().canvasPanel(.add, canvas, in: area)
+        ask.fixedSize().canvasPanel(.ask, canvas, in: area)
+        inbox.fixedSize().canvasPanel(.inbox, canvas, in: area)
+        if !tools.isEmpty { CanvasUsage(tools: tools).canvasBar().fixedSize().canvasPanel(.usage, canvas, in: area) }
     }
 
     private var tools: [Tool] {
@@ -352,10 +465,6 @@ private struct CanvasDock: View {
                 .buttonStyle(.plain).hoverHighlight(inset: 0).help("New web page")
             Button { canvas.addNote() } label: { Image(systemName: "note.text").frame(width: 26, height: 26).contentShape(Rectangle()) }
                 .buttonStyle(.plain).hoverHighlight(inset: 0).help("New note")
-            if canvas.backgroundCanBeUsed {
-                Divider().frame(height: 18)
-                CanvasVideoControls(canvas: canvas, compact: compact)
-            }
         }
         .padding(.horizontal, 8).frame(height: 42)
         .canvasBar()
@@ -444,7 +553,7 @@ private struct CanvasSelection: View {
         HStack(spacing: 10) {
             Text("\(canvas.selection.count) selected").fontWeight(.semibold)
             Button("Tidy") { canvas.tidy() }.disabled(canvas.selection.count < 2)
-            Button("Take Off") { canvas.removeCurrent() }
+            if canvas.selection.contains(where: canvas.canRemove) { Button("Take Off") { canvas.removeCurrent() } }
             Button("Done") { canvas.select([]) }
         }
         .controlSize(.small)
@@ -509,6 +618,8 @@ private struct CanvasAreas: View {
             Divider().frame(width: 22)
             Button { canvas.tidy() } label: { Image(systemName: "square.grid.2x2") }
                 .buttonStyle(ChromeButtonStyle()).help("Tidy windows")
+            Button { canvas.panelsLocked.toggle() } label: { Image(systemName: canvas.panelsLocked ? "lock.fill" : "lock.open.fill") }
+                .buttonStyle(ChromeButtonStyle()).help(canvas.panelsLocked ? "Unlock the panels to move them" : "Lock the panels where they are")
             Button { canvas.barPinned.toggle() } label: { Image(systemName: canvas.barPinned ? "pin.fill" : "pin") }
                 .buttonStyle(ChromeButtonStyle()).help(canvas.barPinned ? "Hide the top bar until you point at the edge (⌘B)" : "Keep the top bar visible (⌘B)")
         }
@@ -537,7 +648,6 @@ private struct CanvasZoom: View {
             .padding(.horizontal, 3).frame(height: 32)
             .canvasBar()
         }
-        .padding(.bottom, 6)
     }
 
     private var map: some View {
