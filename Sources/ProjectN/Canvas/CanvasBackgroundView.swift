@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import AVKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -91,6 +92,15 @@ final class CanvasBackgroundView: NSView {
     private var itemWatch: NSKeyValueObservation?
     private var ended: NSObjectProtocol?
     private var resolving: Task<Void, Never>?
+    /// The windows are out of the way and the video takes the mouse and keyboard.
+    private(set) var interactive = false
+    /// Controls for a video macOS plays itself; only while interactive.
+    private var controls: AVPlayerView?
+    /// You paused it while interacting: it stays paused.
+    private var pausedByYou = false
+    private var wasPlaying = false
+    /// A link in a site's player that wants a window of its own.
+    var openLink: ((URL) -> Void)?
     private let problem = NSTextField(labelWithString: "")
     private var loadedPicture: URL?
     private var loadedPixels = 0.0
@@ -121,12 +131,48 @@ final class CanvasBackgroundView: NSView {
     required init?(coder: NSCoder) { nil }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { interactive ? super.hitTest(point) : nil }
+
+    func setInteractive(_ on: Bool) {
+        guard on != interactive else { return }
+        interactive = on
+        if on {
+            pausedByYou = false
+            wasPlaying = player.map { $0.timeControlStatus != .paused } ?? false
+            showControls()
+        } else {
+            // Only if it was playing when you began: otherwise it was paused for you, not by you.
+            pausedByYou = wasPlaying && player?.timeControlStatus == .paused
+            controls?.player = nil
+            controls?.removeFromSuperview()
+            controls = nil
+        }
+        dim.opacity = dimming
+        webVideo?.alphaValue = on ? 1 : 1 - settings.dim
+        webVideo?.interact(on)
+        updatePlayback()
+        if on, let target = controls ?? webVideo?.web { window?.makeFirstResponder(target) }
+    }
+
+    private func showControls() {
+        guard interactive, controls == nil, let player else { return }
+        let v = AVPlayerView(frame: bounds)
+        v.controlsStyle = .floating
+        v.videoGravity = .resizeAspect
+        v.player = player
+        addSubview(v, positioned: .below, relativeTo: problem)
+        controls = v
+    }
+
+    private var dimming: Float {
+        !interactive && [.image, .video, .url].contains(settings.kind) ? Float(settings.dim) : 0
+    }
 
     override func layout() {
         super.layout()
         for l in [gradient, picture, dim, playerLayer].compactMap({ $0 }) { l.frame = bounds }
         webVideo?.frame = bounds
+        controls?.frame = bounds
         problem.frame = CGRect(x: 20, y: bounds.height * 0.7, width: max(bounds.width - 40, 0), height: 20)
         loadPictureIfNeeded()
     }
@@ -145,9 +191,9 @@ final class CanvasBackgroundView: NSView {
         gradient.colors = shades.map(\.cgColor)
         gradient.startPoint = CGPoint(x: 0, y: 1)
         gradient.endPoint = CGPoint(x: 1, y: 0)
-        dim.opacity = b.kind == .image || b.kind == .video || b.kind == .url ? Float(b.dim) : 0
+        dim.opacity = dimming
         // A page sits above the layers, so it's dimmed by showing the black behind it.
-        webVideo?.alphaValue = 1 - b.dim
+        webVideo?.alphaValue = interactive ? 1 : 1 - b.dim
         if pictureURL == nil { picture.contents = nil }
         if wanted != playing { stopVideo() }
         loadedFile = b.file
@@ -233,12 +279,15 @@ final class CanvasBackgroundView: NSView {
         layer?.insertSublayer(l, below: dim)
         self.player = player
         playerLayer = l
+        showControls()
     }
 
     private func show(_ stream: CanvasStream) {
         let v = CanvasWebVideo(stream)
         v.frame = bounds
-        v.alphaValue = 1 - settings.dim
+        v.alphaValue = interactive ? 1 : 1 - settings.dim
+        v.openLink = { [weak self] in self?.openLink?($0) }
+        if interactive { v.interact(true) }
         gradient.colors = [NSColor.black.cgColor, NSColor.black.cgColor]
         addSubview(v, positioned: .below, relativeTo: problem)
         webVideo = v
@@ -251,6 +300,10 @@ final class CanvasBackgroundView: NSView {
 
     private func stopVideo() {
         resolving?.cancel()
+        controls?.player = nil
+        controls?.removeFromSuperview()
+        controls = nil
+        pausedByYou = false
         looper?.disableLooping()
         player?.pause()
         player?.removeAllItems()
@@ -266,11 +319,13 @@ final class CanvasBackgroundView: NSView {
 
     private func updatePlayback() {
         guard player != nil || webVideo != nil else { return }
+        // Play, pause and sound are yours while you're interacting.
+        if interactive { webVideo?.allowPlayback(); return }
         let hidden = window?.occlusionState.contains(.visible) != true || (settings.pauseInBackground && !NSApp.isActive)
         let on = !(hidden || ProcessInfo.processInfo.isLowPowerModeEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let sound = settings.sound == true
         player?.isMuted = !sound
-        if on { player?.play() } else { player?.pause() }
+        if on, !pausedByYou { player?.play() } else { player?.pause() }
         webVideo?.play(on, sound: sound)
     }
 }

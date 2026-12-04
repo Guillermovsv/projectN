@@ -224,7 +224,7 @@ struct CanvasTests {
         }
         #expect(embed("https://www.youtube.com/playlist?list=PLabc_1")?.contains("/embed/videoseries?") == true)
         #expect(embed("https://youtu.be/jfKfPfyJRdk?t=90")?.hasSuffix("&start=90") == true)
-        #expect(embed("https://vimeo.com/76979871")?.hasPrefix("https://player.vimeo.com/video/76979871?background=1") == true)
+        #expect(embed("https://vimeo.com/76979871")?.hasPrefix("https://player.vimeo.com/video/76979871?autoplay=1") == true)
         #expect(embed("https://www.twitch.tv/somechannel")?.contains("channel=somechannel") == true)
         // Nothing but an id ever reaches a player's address.
         #expect(embed("https://www.youtube.com/watch?v=a%22%3E%3Cscript") == nil)

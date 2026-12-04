@@ -65,6 +65,7 @@ final class CanvasSurfaceView: NSView {
         chatLayer.autoresizingMask = [.width, .height]
         addSubview(chatLayer)
         addSubview(marquee)
+        background.openLink = { [weak controller] in controller?.addBrowser($0.absoluteString) }
         controller.surface = self
     }
 
@@ -93,6 +94,7 @@ final class CanvasSurfaceView: NSView {
 
     /// Nothing stays behind: terminals go back to the Store, pictures and the video are freed.
     func tearDown() {
+        if controller.surface === self { controller.useBackground(false) }
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         timer?.invalidate()
@@ -117,6 +119,7 @@ final class CanvasSurfaceView: NSView {
 
     /// Another board is on screen now.
     func boardChanged() {
+        controller.useBackground(false)
         link?.invalidate()
         link = nil
         flight = nil
@@ -128,6 +131,15 @@ final class CanvasSurfaceView: NSView {
     }
 
     func applyBackground() { background.apply(controller.file.background) }
+
+    func useBackground(_ on: Bool) {
+        if on { stopFlight(); window?.makeFirstResponder(self) }
+        stage.isHidden = on
+        chatLayer.isHidden = on
+        marquee.isHidden = true
+        background.setInteractive(on)
+        if !on { window?.makeFirstResponder(self) }
+    }
 
     override func layout() {
         super.layout()
@@ -231,6 +243,8 @@ final class CanvasSurfaceView: NSView {
     }
 
     func fly(to c: CanvasCamera) {
+        // Going somewhere on the board brings the windows back.
+        controller.useBackground(false)
         commitWork?.cancel()
         guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             flight = nil
@@ -275,6 +289,12 @@ final class CanvasSurfaceView: NSView {
     /// True when the board used the event.
     func intercept(_ e: NSEvent) -> Bool {
         guard let window, e.window === window, window.attachedSheet == nil else { return false }
+        if controller.usingBackground {
+            // Everything is the video's, except esc.
+            guard e.type == .keyDown, e.keyCode == 53 else { return false }
+            controller.useBackground(false)
+            return true
+        }
         if e.type == .keyDown { return selectionKey(e) || newLine(e) }
         guard let content = window.contentView, let hit = content.hitTest(content.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow),
               hit === self || hit.isDescendant(of: self) else { return false }
@@ -338,6 +358,7 @@ final class CanvasSurfaceView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if controller.usingBackground { return }
         controller.focus(nil)
         window?.makeFirstResponder(self)
         if event.modifierFlags.contains(.shift) {
@@ -349,6 +370,7 @@ final class CanvasSurfaceView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if controller.usingBackground { return }
         if let a = marqueeStart {
             let b = convert(event.locationInWindow, from: nil)
             marquee.frame = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
@@ -397,6 +419,7 @@ final class CanvasSurfaceView: NSView {
     func chatKeyboard(_ id: UUID) { windowViews[id]?.focusChat() }
 
     func typeInto(_ id: UUID) {
+        controller.useBackground(false)
         DispatchQueue.main.async { [weak self] in self?.windowViews[id]?.takeKeyboard() }
     }
 

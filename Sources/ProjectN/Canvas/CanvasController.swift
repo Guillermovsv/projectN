@@ -37,6 +37,8 @@ final class CanvasController: ObservableObject {
         didSet { UserDefaults.standard.set(barPinned, forKey: "canvasBarPinned") }
     }
     @Published var docksShown = true
+    /// The windows step aside so you can use the video behind them.
+    @Published private(set) var usingBackground = false
     @Published var chatShown = UserDefaults.standard.object(forKey: "canvasChatShown") as? Bool ?? true {
         didSet { UserDefaults.standard.set(chatShown, forKey: "canvasChatShown") }
     }
@@ -153,7 +155,7 @@ final class CanvasController: ObservableObject {
             }
             if fresh { b.windows = CanvasLayout.tidy(b.windows) { projectOf[$0] } }
         }
-        if fresh { fitAll() }
+        if fresh, !usingBackground { fitAll() }
     }
 
     /// The canvas of one project: made the first time you go to it, with all its panes on it.
@@ -595,7 +597,25 @@ final class CanvasController: ObservableObject {
         let old = file.background.file
         change(&file.background)
         if let old, old != file.background.file { try? FileManager.default.removeItem(at: CanvasBackgroundFiles.dir.appendingPathComponent(old)) }
+        if !backgroundCanBeUsed { useBackground(false) }
         surface?.applyBackground()
+    }
+
+    /// Only something that plays or answers: not a picture or a colour.
+    var backgroundCanBeUsed: Bool {
+        switch file.background.kind {
+        case .video: return file.background.file != nil
+        case .url: return file.background.url != nil
+        default: return false
+        }
+    }
+
+    func useBackground(_ on: Bool) {
+        let on = on && backgroundCanBeUsed && surface != nil
+        guard on != usingBackground else { return }
+        if on { focus(nil); selection = [] }
+        usingBackground = on
+        surface?.useBackground(on)
     }
 
     /// A video or stream from the network: nothing is downloaded or kept.

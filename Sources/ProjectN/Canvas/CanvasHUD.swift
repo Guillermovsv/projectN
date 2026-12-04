@@ -10,6 +10,14 @@ struct CanvasHUD: View {
 
     var body: some View {
         let barShown = canvas.barPinned || barHovered
+        if canvas.usingBackground {
+            CanvasBackgroundBar(canvas: canvas)
+        } else {
+            board(barShown)
+        }
+    }
+
+    private func board(_ barShown: Bool) -> some View {
         ZStack {
             VStack(spacing: 0) {
                 // The project bar stays in the middle; the sides give way in a narrow window.
@@ -79,6 +87,25 @@ private extension View {
 }
 
 private let amber = Color(nsColor: CanvasStyle.amber)
+
+/// All that stays on screen while you use the video: the way back.
+private struct CanvasBackgroundBar: View {
+    let canvas: CanvasController
+
+    var body: some View {
+        VStack {
+            Button { canvas.useBackground(false) } label: {
+                Label("Back to Windows (esc)", systemImage: "rectangle.on.rectangle").fontWeight(.medium).fixedSize()
+                    .padding(.horizontal, 12).frame(height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).handCursor()
+            .canvasBar()
+            .padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
 
 /// Top left, around the traffic lights: the project and branch in focus.
 private struct CanvasBreadcrumb: View {
@@ -191,6 +218,7 @@ private struct CanvasOptions<L: View>: View {
                 Button("Theme Gradient") { canvas.setBackground { $0.kind = .theme; $0.file = nil } }
                 Button("Choose Image, GIF or Video…") { canvas.pickBackground() }
                 Button("Video from a URL (YouTube, Stream)…") { canvas.askBackgroundAddress() }
+                Button("Interact with the Video (⌥⌘B)") { canvas.useBackground(true) }.disabled(!canvas.backgroundCanBeUsed)
                 Picker("Dim", selection: Binding(get: { canvas.file.background.dim }, set: { v in canvas.setBackground { $0.dim = v } })) {
                     ForEach([0, 0.2, 0.4, 0.6, 0.8], id: \.self) { Text("\(Int($0 * 100)) %").tag($0) }
                 }
@@ -296,6 +324,10 @@ private struct CanvasDock: View {
                 .buttonStyle(.plain).hoverHighlight(inset: 0).help("New web page")
             Button { canvas.addNote() } label: { Image(systemName: "note.text").frame(width: 26, height: 26).contentShape(Rectangle()) }
                 .buttonStyle(.plain).hoverHighlight(inset: 0).help("New note")
+            if canvas.backgroundCanBeUsed {
+                Button { canvas.useBackground(true) } label: { Image(systemName: "play.rectangle").frame(width: 26, height: 26).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).hoverHighlight(inset: 0).help("Interact with the background video (⌥⌘B)")
+            }
         }
         .padding(.horizontal, 8).frame(height: 42)
         .canvasBar()

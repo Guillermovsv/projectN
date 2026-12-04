@@ -450,6 +450,8 @@ struct AppCommands: Commands {
                 Divider()
                 Button("Keep Project Bar Visible / Auto-Hide") { canvas.barPinned.toggle() }.keyboardShortcut("b", modifiers: [.command])
                 Button("Show / Hide Docks") { canvas.docksShown.toggle() }.keyboardShortcut("b", modifiers: [.command, .shift])
+                Button("Interact with Background Video / Back to Windows") { canvas.useBackground(!canvas.usingBackground) }
+                    .keyboardShortcut("b", modifiers: [.command, .option])
             }
             .disabled(!nav.onCanvas)
         }

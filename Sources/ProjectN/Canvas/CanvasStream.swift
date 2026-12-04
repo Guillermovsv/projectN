@@ -34,19 +34,19 @@ enum CanvasStream: Equatable {
             let list = clean(query["list"])
             // A channel's live page and the like: the site itself.
             guard id != nil || list != nil else { return .page(url) }
-            var p = "enablejsapi=1&origin=https://\(CanvasWebVideo.host)&autoplay=1&mute=1&controls=0&playsinline=1&rel=0&iv_load_policy=3&disablekb=1&fs=0&loop=1"
+            var p = "enablejsapi=1&origin=https://\(CanvasWebVideo.host)&autoplay=1&mute=1&controls=1&playsinline=1&rel=0&iv_load_policy=3&fs=0&loop=1"
             if let list { p += "&list=" + list } else if let id { p += "&playlist=" + id }
             if let t = (query["t"] ?? query["start"]).flatMap({ Int($0.filter(\.isNumber)) }) { p += "&start=\(t)" }
             return URL(string: "https://www.youtube.com/embed/\(id ?? "videoseries")?\(p)").map(CanvasStream.embed)
         }
         if site("vimeo.com"), let id = path.last(where: { $0.allSatisfy(\.isNumber) }) {
-            return URL(string: "https://player.vimeo.com/video/\(id)?background=1&autoplay=1&loop=1&muted=1").map(CanvasStream.embed)
+            return URL(string: "https://player.vimeo.com/video/\(id)?autoplay=1&loop=1&muted=1&autopause=0&title=0&byline=0&portrait=0").map(CanvasStream.embed)
         }
         if site("twitch.tv") {
             let what: String?
             if path.first == "videos", path.count > 1 { what = clean(path[1]).map { "video=" + $0 } }
             else { what = path.count == 1 ? clean(path[0]).map { "channel=" + $0 } : nil }
-            if let what { return URL(string: "https://player.twitch.tv/?\(what)&parent=\(CanvasWebVideo.host)&autoplay=true&muted=true&controls=false").map(CanvasStream.embed) }
+            if let what { return URL(string: "https://player.twitch.tv/?\(what)&parent=\(CanvasWebVideo.host)&autoplay=true&muted=true&controls=true").map(CanvasStream.embed) }
         }
         return .page(url)
     }
@@ -62,11 +62,14 @@ enum CanvasStream: Equatable {
     }
 }
 
-/// A site's player filling the background. Nothing in it can be clicked.
-final class CanvasWebVideo: NSView {
+/// A site's player filling the background. It can only be clicked while you're interacting with it.
+final class CanvasWebVideo: NSView, WKUIDelegate {
     /// How the app names itself to a player that asks who is embedding it (YouTube wants the app's id).
     static let host = "dev.projectn.app"
     let web: WKWebView
+    var openLink: ((URL) -> Void)?
+    private let isPlayer: Bool
+    private var interactive = false
 
     override var isFlipped: Bool { true }
 
@@ -76,7 +79,9 @@ final class CanvasWebVideo: NSView {
         // Its own throw-away store: nothing of the background stays behind, or mixes with your browser tabs.
         c.websiteDataStore = .nonPersistent()
         web = WKWebView(frame: .zero, configuration: c)
+        if case .embed = stream { isPlayer = true } else { isPlayer = false }
         super.init(frame: .zero)
+        web.uiDelegate = self
         addSubview(web)
         switch stream {
         case .embed(let url):
@@ -85,7 +90,8 @@ final class CanvasWebVideo: NSView {
             web.loadHTMLString("""
             <!doctype html><meta name="referrer" content="strict-origin-when-cross-origin">
             <style>html,body{margin:0;height:100%;overflow:hidden;background:#000}
-            iframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:max(100vw,177.78vh);height:max(100vh,56.25vw);border:0}</style>
+            iframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:max(100vw,177.78vh);height:max(100vh,56.25vw);border:0}
+            body.use iframe{width:100%;height:100%}</style>
             <iframe src="\(src)" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>
             <script>
             // A player doesn't always start by itself: ask it to, until it has had time to load.
@@ -111,6 +117,23 @@ final class CanvasWebVideo: NSView {
     override func setFrameSize(_ s: NSSize) {
         super.setFrameSize(s)
         web.frame = bounds
+    }
+
+    /// While interacting, a site's player is shown whole, so none of its controls are cut off.
+    func interact(_ on: Bool) {
+        interactive = on
+        guard isPlayer else { return }
+        web.evaluateJavaScript("document.body?.classList.toggle('use', \(on))", completionHandler: nil)
+    }
+
+    /// Lifts a suspension, so the player's own buttons work.
+    func allowPlayback() { web.setAllMediaPlaybackSuspended(false, completionHandler: nil) }
+
+    /// Links that ask for a new window: a player's open on the board, a page's stay where they are.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard interactive, let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        if isPlayer { openLink?(url) } else { webView.load(action.request) }
+        return nil
     }
 
     func play(_ on: Bool, sound: Bool) {
