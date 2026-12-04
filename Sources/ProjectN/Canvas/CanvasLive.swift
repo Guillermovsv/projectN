@@ -47,19 +47,26 @@ enum ToolLogo {
     }
 }
 
-/// "Ask N" in the dock. While you talk to the assistant the conversation happens right here: no panel, no window.
+/// "Ask N" in the dock. Conversations with the assistant and dictation both happen right here: no panel, no window.
 struct CanvasAsk: View {
     @EnvironmentObject var assistant: AssistantController
     @EnvironmentObject var panel: RightPanelModel
     @ObservedObject var orb: AssistantOrbModel
+    @ObservedObject var dictation = NVoiceController.shared.dictation
     let compact: Bool
 
     var body: some View {
-        let active = orb.phase != .idle
+        let dictating = dictation.phase != .idle
+        let active = dictating || orb.phase != .idle
+        let glow = dictating ? dictation.accent[1] : color
         HStack(spacing: 10) {
-            AssistantOrbButton(orb: orb, size: 24, showCaption: false) { assistant.toggleListening() }
-                .frame(width: 30, height: 30)
-            if active {
+            if !dictating {
+                AssistantOrbButton(orb: orb, size: 24, showCaption: false) { assistant.toggleListening() }
+                    .frame(width: 30, height: 30)
+            }
+            if dictating {
+                dictationContent
+            } else if active {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(title).fontWeight(.semibold)
@@ -78,7 +85,7 @@ struct CanvasAsk: View {
                     Button { panel.show(.assistant) } label: {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Ask N").fontWeight(.semibold)
-                            Text("Type, or talk with ⌥⌘A").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            Text("Talk ⌥⌘A · Dictate \(dictation.hotkeyLabel)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         .frame(width: 170, alignment: .leading).contentShape(Rectangle())
                     }
@@ -89,14 +96,54 @@ struct CanvasAsk: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
                 }
                 .buttonStyle(.plain).handCursor().help("Talk to the assistant (⌥⌘A)")
+                Button { NVoiceController.shared.toggleDictation() } label: {
+                    Group {
+                        if compact { Image(systemName: "waveform") } else { Label("Dictate", systemImage: "waveform") }
+                    }
+                    .fixedSize().padding(.horizontal, 8).frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+                }
+                .buttonStyle(.plain).handCursor().help("Dictate where you're typing (\(dictation.hotkeyLabel))")
             }
         }
         .padding(.horizontal, 8).frame(height: 42)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(nsColor: CanvasStyle.bar)))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(active ? color.opacity(0.85) : Color.primary.opacity(0.1), lineWidth: active ? 1.5 : 1))
-        .shadow(color: active ? color.opacity(0.45) : .clear, radius: 14)
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(active ? glow.opacity(0.85) : Color.primary.opacity(0.1), lineWidth: active ? 1.5 : 1))
+        .shadow(color: active ? glow.opacity(0.45) : .clear, radius: 14)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: orb.phase)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: dictation.phase)
         .fixedSize()
+    }
+
+    /// The same wave and steps as the floating dictation widget.
+    @ViewBuilder private var dictationContent: some View {
+        HStack(spacing: 10) {
+            Image(systemName: dictation.enhance ? "sparkles" : "mic.fill").font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LinearGradient(colors: dictation.accent, startPoint: .top, endPoint: .bottom))
+                .frame(width: 30, height: 30)
+            Group {
+                switch dictation.phase {
+                case .recording: Waveform(levels: dictation.levels, colors: dictation.accent)
+                case .transcribing, .enhancing:
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(dictation.phase == .enhancing ? "Enhancing…" : "Transcribing…").fontWeight(.semibold)
+                    }
+                case .done: Label("Done", systemImage: "checkmark").fontWeight(.semibold)
+                case .error(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                        .lineLimit(2).help(message)
+                case .idle: EmptyView()
+                }
+            }
+            .frame(width: compact ? 200 : 300, height: 30)
+            if dictation.phase == .recording {
+                Button { NVoiceController.shared.toggleDictation() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(ChromeButtonStyle()).help("Finish and paste")
+                Button { NVoiceController.shared.discardDictation() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(ChromeButtonStyle()).help("Discard (esc)")
+            }
+        }
     }
 
     private var title: String {

@@ -381,12 +381,13 @@ private struct CanvasPanePicker: View {
     }
 }
 
-/// With the docks hidden, Ask N still appears while you're talking.
+/// With the docks hidden, Ask N still appears while you're talking or dictating.
 private struct CanvasFloatingAsk: View {
     @ObservedObject var orb: AssistantOrbModel
+    @ObservedObject var dictation = NVoiceController.shared.dictation
 
     var body: some View {
-        if orb.phase != .idle {
+        if orb.phase != .idle || dictation.phase != .idle {
             VStack { Spacer(); CanvasAsk(orb: orb, compact: false).padding(.bottom, 14) }
         }
     }

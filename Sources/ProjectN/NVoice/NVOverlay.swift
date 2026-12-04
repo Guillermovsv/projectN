@@ -24,16 +24,23 @@ final class OverlayModel: ObservableObject {
     }
 
     func resetLevels() { levels = Array(repeating: 0, count: Self.barCount) }
+
+    var accent: [Color] {
+        enhance
+            ? [Color(red: 0.62, green: 0.36, blue: 1.0), Color(red: 1.0, green: 0.35, blue: 0.7), Color(red: 1.0, green: 0.62, blue: 0.3)]
+            : [Color(red: 0.2, green: 0.85, blue: 1.0), Color(red: 0.35, green: 0.55, blue: 1.0), Color(red: 0.65, green: 0.4, blue: 1.0)]
+    }
 }
 
 // MARK: - Window
 
 final class OverlayController {
-    let model = OverlayModel()
+    let model: OverlayModel
     private var panel: NSPanel!
     var onClick: (() -> Void)?
 
-    init() {
+    init(model: OverlayModel) {
+        self.model = model
         let size = NSSize(width: 260, height: 64)
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                         styleMask: [.borderless, .nonactivatingPanel],
@@ -76,11 +83,7 @@ struct OverlayView: View {
     @ViewState private var spin = false
 
     private var isActive: Bool { model.phase != .idle }
-    private var accent: [Color] {
-        model.enhance
-            ? [Color(red: 0.62, green: 0.36, blue: 1.0), Color(red: 1.0, green: 0.35, blue: 0.7), Color(red: 1.0, green: 0.62, blue: 0.3)]
-            : [Color(red: 0.2, green: 0.85, blue: 1.0), Color(red: 0.35, green: 0.55, blue: 1.0), Color(red: 0.65, green: 0.4, blue: 1.0)]
-    }
+    private var accent: [Color] { model.accent }
 
     private var pillWidth: CGFloat {
         switch model.phase {

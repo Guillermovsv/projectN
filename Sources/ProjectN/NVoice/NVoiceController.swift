@@ -84,6 +84,8 @@ final class NVoiceController: NSObject, ObservableObject {
     private let hotkey = HotkeyMonitor()
     private let transcriber = Transcriber()
     private var overlay: OverlayController?
+    /// What dictation is doing, for the floating widget and for ProjectN's own panels.
+    let dictation = OverlayModel()
     private var statusItem: NSStatusItem?
     private var bag = Set<AnyCancellable>()
     private var permissionTimer: Timer?
@@ -132,7 +134,7 @@ final class NVoiceController: NSObject, ObservableObject {
         Diagnostics.log("ProjectN: starting built-in NVoice")
         AudioDucker.restoreAfterCrash()
         if overlay == nil {
-            let o = OverlayController()
+            let o = OverlayController(model: dictation)
             o.onClick = { [weak self] in self?.settings.enhanceEnabled.toggle() }
             overlay = o
         }
@@ -516,6 +518,14 @@ final class NVoiceController: NSObject, ObservableObject {
     }
 
     // MARK: Dictation flow
+
+    /// Dictation started and ended with a click instead of the shortcut. Opens Settings › Voice when dictation is off.
+    func toggleDictation() {
+        guard isOn else { openSettings(); return }
+        dictationRecording ? finishDictation() : startDictation()
+    }
+
+    func discardDictation() { cancelDictation("click") }
 
     private func startDictation() {
         guard isOn, !busy, let overlay else { return }
