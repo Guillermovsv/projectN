@@ -262,6 +262,8 @@ struct AgentHarnessTests {
         #expect(value(after: "--permission-mode", in: args) == "manual")
         #expect(args.contains("--strict-mcp-config") && value(after: "--settings", in: args)?.contains("pn-agent") == true)
         #expect(!args.contains("--dangerously-skip-permissions"))
+        // The coordinator delegates through ProjectN only: no unseen subagents of the CLI's own.
+        #expect(args.contains("--disallowedTools=Agent,Task,Workflow"))
         #expect(value(after: "--append-system-prompt", in: args)?.contains("Eres el Project Manager") == true)
         let prompt = try #require(args.last)
         #expect(prompt.contains("revisa el proyecto seleccionado, consulta su README"))
@@ -287,6 +289,27 @@ struct AgentHarnessTests {
         try await Task.sleep(for: .milliseconds(300))
         let audit = AuditLog.readRecent(limit: 50).joined(separator: "\n")
         #expect(audit.contains("\"event\":\"task.completed\"") && audit.contains("\"event\":\"slack.message\""))
+    }
+
+    /// Only coordinators lose the CLI's own subagents, whichever CLI they run on.
+    @Test func onlyCoordinatorsRunWithoutNativeSubagents() async throws {
+        let env = try await makeEnv()
+        defer { env.store.terminateAll() }
+        var dev = AgentProfile(name: "Developer", role: "Developer", model: "claude-opus-5-5", instructions: "Code.")
+        dev.allProjects = true
+        env.harness.saveProfile(dev)
+        let pm = try #require(env.harness.profiles.first { $0.name == "Project Manager" })
+        for (agent, expected) in [(pm, true), (dev, false)] {
+            let t = try env.harness.submit(AgentTaskRequest(agentID: agent.id, projectID: env.project.id, instruction: "revisa", origin: .local)).get()
+            try await waitUntil { env.harness.task(t.id)?.paneID != nil }
+            let paneID = try #require(env.harness.task(t.id)?.paneID)
+            let pane = try #require(env.store.agentWorkspace?.spaces.flatMap(\.panes).first { $0.id == paneID })
+            let args = env.harness.launchContext(for: pane).args
+            #expect(args == (expected ? ["--disallowedTools=Agent,Task,Workflow"] : []), "\(agent.name)")
+            try await waitUntil { env.harness.task(t.id)?.status.isFinished == true }
+            #expect(fakeArgs(try #require(env.harness.task(t.id))).contains("--disallowedTools=Agent,Task,Workflow") == expected)
+        }
+        #expect(AgentHarness.noNativeSubagentArgs(.codexCLI) == ["-c", "agents.enabled=false"])
     }
 
     // MARK: Rejections

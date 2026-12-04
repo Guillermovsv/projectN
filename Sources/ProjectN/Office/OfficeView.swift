@@ -151,6 +151,7 @@ private struct OfficeTerminalWindow: View {
                     ProgressView("Starting…").controlSize(.small)
                 }
             }
+            .fileDropTarget("Drop to paste paths") { store.runtimes[agent.id]?.view.pasteText(Shell.quote($0.path) + " ") }
         }
         .frame(width: f.width, height: f.height)
         .background(Color.appSurface)

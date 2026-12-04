@@ -450,6 +450,7 @@ private struct AgentPage: View {
     @Environment(\.showSidebar) private var showSidebar
     @Environment(\.modeActive) private var active
     @AppStorage("agentChatListWidth") private var chatListWidth: Double = 250
+    @ViewState private var dropped: [URL] = []
     let profile: AgentProfile
 
     /// Every conversation (task) of this agent: running ones first, then newest first.
@@ -520,8 +521,9 @@ private struct AgentPage: View {
                 if let t = selectedTask { AgentTaskView(task: t) } else { newTaskPlaceholder }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            AgentMessageBox(profile: profile, task: selectedTask) { newID in nav.selectedTaskByAgent[profile.id] = newID }
+            AgentMessageBox(profile: profile, task: selectedTask, dropped: $dropped) { newID in nav.selectedTaskByAgent[profile.id] = newID }
         }
+        .fileDropTarget("Drop to add to your message") { dropped.append($0) }
     }
 
     private var subtitle: String {
@@ -767,6 +769,7 @@ private struct AgentMessageBox: View {
     @EnvironmentObject var store: Store
     let profile: AgentProfile
     let task: AgentTask?
+    @Binding var dropped: [URL]
     let onNewTask: (UUID) -> Void
     @ViewState private var text = ""
     @ViewState private var projectID: UUID?
@@ -825,6 +828,12 @@ private struct AgentMessageBox: View {
         .padding(.horizontal, 14).padding(.bottom, 14).padding(.top, 4)
         .onAppear(perform: defaultProject)
         .onChange(of: profile.id) { _, _ in defaultProject() }
+        // Dropped files go into the message as paths.
+        .onChange(of: dropped) { _, files in
+            guard !files.isEmpty else { return }
+            for f in files { text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + Shell.quote(f.path) + " " }
+            dropped = []
+        }
     }
 
     private var canSend: Bool {

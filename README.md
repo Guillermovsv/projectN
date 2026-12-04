@@ -55,6 +55,7 @@ open /Applications/ProjectN.app
 | **Workspace** | A named group of projects. Shown as a parent in the sidebar. |
 | **Space** | A screen inside a workspace holding **1–8 panes**, tiled automatically: a single pane fills the space, 2–3 sit side by side, 4 → 2×2, 5–6 → 3×2, 7–8 → 4×2. |
 | **Office** | A third view (⌃⌘3) where every Claude, Codex or Cursor pane is a pixel-art character that types or asks for you; idle ones play at the arcade or console, and after 10 quiet minutes (or when asleep) go to bed. When two or more agents of a project work at once, they sit together at a meeting-room table (two rooms: the Layout areas “Meeting 1” and “Meeting 2”). Click one to open its terminal in a floating window. Built on [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) (rebuild its interface with `scripts/build-office.sh`); characters based on [MetroCity](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack) by JIK-A-4. |
+| **Canvas** | A fourth view (⌃⌘4): your panes as windows on an endless board you zoom. See [Canvas](#canvas). |
 | **Pane** | Claude, Codex or a Terminal running in one of the workspace's projects. Each new pane gets a random name (Ada, Grace, Linus…) so you can tell agents apart; the ⤢ button in its header expands it to fill the space (click again to go back to the split view). |
 
 The sidebar always shows the Workspaces → Spaces tree (plus Projects). Each workspace has a **⋮** menu: *Add Space*, *Projects…*, *Rename…*, *Remove from App* (removes the workspace from ProjectN only — your folders and files are never deleted). Click a space to open it, click **Overview** (⌘0) to step out. Panes keep running in the background while you're elsewhere.
@@ -66,7 +67,7 @@ Every Claude/Codex pane has a chat box under its terminal (hide it from the pane
 - **Send** with ⏎ (⇧⏎ or ⌥⏎ for a new line; the box is 4 lines tall and scrolls). The message is pasted into the agent's input and submitted. ⇧⏎ also inserts a new line when typing directly in a Claude/Codex terminal.
 - **Answer the agent's questions from the box** — no need to click into the terminal. An empty ⏎ is ⏎ in the terminal (confirms the highlighted option, continues a "press Enter" screen). While it waits on a menu or a y/n question, type the option's number or label (`2`, `yes`/`sí`, `no`, `allow`…) and ⏎ to pick exactly that option; ↑ ↓ move the selection and Esc cancels while the box is empty. Anything else you type is sent as a normal message.
 - **Latest prompt** is pinned above each Claude/Codex terminal (click it to read it in full). It's read from the agent's own transcript, so prompts typed directly into the terminal show up too (within ~5 s).
-- **Attach** with 📎 or by **dropping files/images on the pane** — their paths are added to the message (Claude and Codex pick up image paths as images). 📎 → *Attach This Pane's Recent Output* saves a handoff file in `~/.projectn/handoffs/` and attaches it.
+- **Attach** with 📎 or by **dropping files/images on the pane or its chat box** (also pictures dragged from a web page or Photos, saved in `~/.projectn/drops/`) — their paths are added to the message (Claude and Codex pick up image paths as images). 📎 → *Attach This Pane's Recent Output* saves a handoff file in `~/.projectn/handoffs/` and attaches it.
 - **Tag other agents** with **@** (or type `@`), or **drag a pane's title onto another pane**. When agents are tagged, Send delivers the message to *them* (prefixed with `[Message from <pane> (<space>), via ProjectN]`) instead of this pane — combine with a handoff file for a drop-off. Agents in other spaces/workspaces can be tagged too; a stopped pane is started and resumed first.
 - Dropping files on a **terminal** pane pastes their quoted paths.
 - The bottom row has **Model**, **Effort** and **Permissions** menus:
@@ -78,6 +79,22 @@ Every Claude/Codex pane has a chat box under its terminal (hide it from the pane
 | Permissions | Ask, Accept edits, Plan, Auto mode, Don't ask, ⚠︎ Bypass all (`--permission-mode`) | Read only, Workspace, Workspace no prompts, ⚠︎ Full access (`-s` / `-a`) |
 
   Values are always explicit — there is no "Default": a new pane starts with the model and effort you last chose in any session of that CLI, and anything never chosen is filled in from what the CLI itself is configured to use (`~/.claude/settings.json`, `~/.codex/config.toml`). **Claude: model and effort change live** — the app types `/model <id>` / `/effort <level>` into the running session (no restart, no redraw of the conversation), then puts your global Claude defaults back (Claude would otherwise save them as your default everywhere). Changing Claude's **permissions**, or any Codex setting, restarts the pane and resumes the same conversation (you're asked first if the agent is busy). Permissions menu → *Use Current Settings as Default* for new panes. The ⚡ button toggles Auto · Complete.
+
+## Canvas
+
+⌃⌘4 opens a board where any number of panes float as windows over a background. They're the same sessions as in your workspaces, not copies.
+
+- **Move around**: scroll or drag the background; pinch or ⌘ + scroll to zoom (10–200 %). Double-click a window to go to it at full size, again to go back. ⌘0 fits everything, ⌘1…⌘8 go to a window, ⌘K to a project's windows.
+- **Windows**: drag by the header, resize from the edges. Click one to type in it; scrolling then goes to its terminal. **✕** takes it off the canvas and the pane keeps running; **⋮** → *Close Pane* ends it.
+- **Add panel** puts panes you already have on the canvas (or all the running ones); the icons beside it (or ⌘T / ⌘Y / ⌘I / ⌘U) open new ones, kept in the project's own workspace.
+- **Waiting for you**: a pane that asks something gets an amber border and a card that says what it wants to do, with *Approve once* and *Decline*.
+- **Areas** (left): save the view you're looking at and come back with a click.
+- **Top bar**: always visible, or hidden until you point at the top edge (⌘B). ⇧⌘B hides the docks.
+- **Background** (⋯): the engraving that comes with the app, theme colors, or your own image, GIF or video. Video pauses when the window is covered or in Low Power Mode, and (optionally) when ProjectN isn't active.
+
+Memory: at most 6 terminals are live at a time, the ones you can read; the others are a picture of their text, or just a title. Seeing a pane never starts it, and panes shown only as a picture still go to sleep when idle.
+
+The background is *The Alchemist*, Philips Galle after Pieter Bruegel the Elder, c. 1558 (National Gallery of Art, CC0).
 
 ## Usage meters
 
@@ -116,7 +133,7 @@ The line under **Settings** at the bottom of the sidebar shows the build you're 
 | Keys | Action |
 |---|---|
 | ⌘T / ⌘Y / ⌘U | Add a Claude / Codex / Terminal pane to the current space |
-| ⌘K | List of projects, most recent first (you were there, or an agent or terminal was active): ↑↓ and ⏎, click, or type to search |
+| ⌘K | List of projects, most recent first (you were there, or an agent or terminal was active): ↑↓ and ⏎, click, or type to search: the rest of the name shows greyed, ⇥ or → completes it, and initials work too (`cf` → Client Finder) |
 | ⌘1…⌘8 | Focus pane N |
 | ⇧⌘W | Close focused pane |
 | ⇧⌘N | New space |
@@ -256,7 +273,7 @@ Every tool call of a Claude Code agent passes ProjectN's approval hook (`pn-agen
 
 **Full access** (agent editor → Access → Autonomy) never asks, in ProjectN or Slack: the agent also deletes, publishes and changes things on its own. Only deleting outside its project (or the whole project or its `.git`), administrator commands and erasing or shutting down the Mac are refused.
 
-- **Delegation**: agents with *Can delegate* (the Project Manager by default) get ProjectN's MCP tools `list_agents`, `delegate_task`, `wait_for_tasks`, `get_task`, `answer_request`, `request_review`, `cancel_task`. Delegated tasks are new sessions of the chosen agent; their progress appears in the same Slack thread. Limits: delegation depth and tasks per request.
+- **Delegation**: agents with *Can delegate* (the Project Manager by default) get ProjectN's MCP tools `list_agents`, `delegate_task`, `wait_for_tasks`, `get_task`, `answer_request`, `request_review`, `cancel_task`. Their CLI's built-in subagents (Codex `spawn_agent`, Claude Code's Agent and Workflow tools) are turned off, so every agent they start has its own pane. Delegated tasks are new sessions of the chosen agent; their progress appears in the same Slack thread. Limits: delegation depth and tasks per request.
 - **Questions go up**: any agent can call `ask`; it reaches the agent that delegated the task, or you (answer in the Slack thread). The session continues with the answer.
 - If Claude Code still shows its own prompt for a command ProjectN already approved, ProjectN confirms it (only that command).
 - Unanswered approvals expire as "no" (default 60 min). Read-only agents can't change files at all.
@@ -264,7 +281,7 @@ Every tool call of a Claude Code agent passes ProjectN's approval hook (`pn-agen
 - **Its own processes**: `pkill -f <pattern>` doesn't ask when the pattern matches a command the same task started in the background (a test server it ran with `run_in_background` or `&`).
 - **New projects**: "Project Manager, crea el proyecto *Landing García* y …" in Slack creates the folder (with a README) in your projects folder, adds it to ProjectN and runs the task in it — you asked, so no extra confirmation. Agents that can delegate have `create_project`, which always asks you first. Folders are only created inside the projects folder (default: where most of your projects live; Settings → Agents → Autonomy), never overwritten.
 - **Per-agent MCP servers, CLI tools and API keys**: each profile picks servers from Settings → MCP Servers (only those are loaded — `--strict-mcp-config`), commands it may run without asking, and which stored API keys are in its environment.
-- Codex agents get their MCP servers but not the hook or delegation tools; they rely on Codex's sandbox and prompt in their pane.
+- Codex agents get their MCP servers and ProjectN's tools, but not the approval hook; they rely on Codex's sandbox and prompt in their pane.
 
 ### Slack (Settings → Integrations)
 

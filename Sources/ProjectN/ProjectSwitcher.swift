@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// ⌘K: the list of projects, the ones you were in or that had activity most recently first. Pick one with ↑↓ (or ⌘K
-/// again), a click, or by typing part of its name.
+/// again), a click, or by typing part of its name (⇥ completes it) and ⏎.
 enum ProjectSwitcher {
     struct Item: Identifiable, Equatable {
         var id: UUID
@@ -26,14 +26,40 @@ enum ProjectSwitcher {
         .sorted { ($0.last ?? .distantPast, $1.name) > ($1.last ?? .distantPast, $0.name) }
     }
 
-    /// Names that start with it, then names that contain it, then workspace names.
+    /// The exact name, then names that start with it, names that contain it, workspace names, and last its letters in
+    /// order starting a word ("cf" or "clfi" → Client Finder).
     static func filter(_ items: [Item], _ query: String) -> [Item] {
         let q = query.folded.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return items }
-        let groups: [(Item) -> Bool] = [{ $0.name.folded.hasPrefix(q) }, { $0.name.folded.contains(q) }, { $0.workspaceName.folded.contains(q) }]
+        let groups: [(Item) -> Bool] = [{ $0.name.folded == q }, { $0.name.folded.hasPrefix(q) }, { $0.name.folded.contains(q) },
+                                        { $0.workspaceName.folded.contains(q) }, { !matched($0.name, q).isEmpty }]
         var out: [Item] = []
         for matches in groups { out += items.filter { i in matches(i) && !out.contains { $0.id == i.id } } }
         return out
+    }
+
+    /// What's left to type of `name` when it starts with the query (greyed after the cursor; ⇥ takes it).
+    static func completion(_ query: String, _ name: String) -> String? {
+        guard !query.isEmpty, name.count > query.count, String(name.prefix(query.count)).folded == query.folded else { return nil }
+        return String(name.dropFirst(query.count))
+    }
+
+    /// Which characters of `name` the query matched, to light them up: a run of them, else letters in order from the
+    /// start of a word. Empty = no match.
+    static func matched(_ name: String, _ query: String) -> [Int] {
+        let letters = name.map { String($0).folded }
+        let q = query.folded.trimmingCharacters(in: .whitespaces).map(String.init)
+        guard let first = q.first, q.count <= letters.count else { return [] }
+        for start in 0...(letters.count - q.count) where Array(letters[start..<start + q.count]) == q {
+            return Array(start..<start + q.count)
+        }
+        let wanted = q.filter { $0 != " " }
+        for start in letters.indices where letters[start] == first && (start == 0 || !(letters[start - 1].first?.isLetter ?? false)) {
+            var found: [Int] = []
+            for i in start..<letters.count where found.count < wanted.count && letters[i] == wanted[found.count] { found.append(i) }
+            if found.count == wanted.count { return found }
+        }
+        return []
     }
 
     /// When an agent or a terminal last did something in each project.
@@ -52,46 +78,52 @@ struct ProjectSwitcherView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var agents: AgentHarness
     @EnvironmentObject var nav: NavigationModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var all: [ProjectSwitcher.Item] = []
     @ViewState private var query = ""
     @ViewState private var selected = 0
-    @FocusState private var focused: Bool
+    @ViewState private var shown = false
+    @Namespace private var highlight
+
+    private static let rowHeight: CGFloat = 40
 
     var body: some View {
         let items = ProjectSwitcher.filter(all, query)
+        let current = items.indices.contains(selected) ? items[selected] : nil
+        let ghost = current.flatMap { ProjectSwitcher.completion(query, $0.name) }
         ZStack(alignment: .top) {
-            Color.black.opacity(0.25).contentShape(Rectangle()).onTapGesture { nav.closeSwitcher() }
+            Color.black.opacity(shown ? 0.35 : 0).contentShape(Rectangle()).onTapGesture { nav.closeSwitcher() }
             VStack(spacing: 0) {
-                TextField("Go to project…", text: $query)
-                    .textFieldStyle(.plain).font(.title3).padding(14)
-                    .focused($focused)
-                    .onSubmit { open(items) }
-                    .onKeyPress(.downArrow) { move(1, items.count); return .handled }
-                    .onKeyPress(.upArrow) { move(-1, items.count); return .handled }
-                    .onKeyPress(.escape) { nav.closeSwitcher(); return .handled }
+                searchField(ghost: ghost, name: current?.name ?? "")
                 Divider()
                 if items.isEmpty {
-                    Text("Nothing matches").foregroundStyle(.secondary).padding(20)
+                    Text(all.isEmpty ? "No other projects" : "Nothing matches").foregroundStyle(.secondary).padding(22)
                 } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(spacing: 2) {
-                                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                                    Button { selected = i; open(items) } label: { row(item, on: i == selected) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(6)
-                        }
-                        .frame(height: min(CGFloat(items.count) * 38 + 12, 392))
-                        .onChange(of: selected) { _, i in if items.indices.contains(i) { proxy.scrollTo(items[i].id) } }
-                    }
+                    list(items)
                 }
+                Divider()
+                HStack(spacing: 14) {
+                    hint("↑↓", "move")
+                    hint("⇥", "complete")
+                    hint("⏎", "open")
+                    hint("esc", "close")
+                    Spacer()
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
             }
-            .frame(width: 520)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.appElevated))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.12)))
-            .shadow(radius: 24, y: 8)
+            .frame(width: 540)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                shape.fill(.ultraThinMaterial).overlay(shape.fill(Color.appElevated.opacity(0.82)))
+            }
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [Color.appAccent.opacity(0.7), Color.primary.opacity(0.1)],
+                                             startPoint: .top, endPoint: .bottom)))
+            .shadow(color: Color.appAccent.opacity(shown ? 0.22 : 0), radius: 30)
+            .shadow(color: .black.opacity(0.35), radius: 28, y: 14)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.94, anchor: .top)
+            .offset(y: shown || reduceMotion ? 0 : -14)
+            .opacity(shown ? 1 : 0)
             .padding(.top, 110)
         }
         .onAppear {
@@ -100,54 +132,248 @@ struct ProjectSwitcherView: View {
             let here = nav.mode == .workspaces && !nav.settingsOpen && store.selectedWorkspace != nil ? store.focusedProjectID : nil
             all = ProjectSwitcher.items(projects: store.state.projects, workspaces: store.state.workspaces, current: here,
                                         activity: ProjectSwitcher.activity(store: store, agents: agents), left: store.leftWorkspaceAt)
-            focused = true
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.76)) { shown = true }
         }
-        .onChange(of: query) { _, _ in selected = 0 }
-        .onChange(of: nav.switcherStep) { _, _ in move(1, items.count) }
+        .onChange(of: nav.switcherStep) { _, _ in move(1) }
     }
 
-    private func row(_ item: ProjectSwitcher.Item, on: Bool) -> some View {
+    private func searchField(ghost: String?, name: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(Color.appAccent)
+            SwitcherField(text: Binding(get: { query }, set: { type($0) }), placeholder: "Go to project…",
+                          completion: ghost == nil ? nil : name,
+                          onMove: { move($0) }, onSubmit: { open(selected) }, onCancel: { nav.closeSwitcher() })
+                .frame(height: 24)
+                .overlay(alignment: .leading) {
+                    if let ghost {
+                        Text(ghost).font(Font(SwitcherField.font)).foregroundStyle(.secondary.opacity(0.7)).lineLimit(1)
+                            .padding(.leading, SwitcherField.width(of: query) + 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .clipped()
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+    }
+
+    private func list(_ items: [ProjectSwitcher.Item]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                        Button { open(i) } label: { SwitcherRow(item: item, query: query, on: i == selected, highlight: highlight) }
+                            .buttonStyle(.plain)
+                            .frame(height: Self.rowHeight)
+                            // Rows drop in one after another as the list opens.
+                            .opacity(shown ? 1 : 0)
+                            .offset(y: shown || reduceMotion ? 0 : -8)
+                            .animation(.spring(response: 0.32, dampingFraction: 0.8).delay(reduceMotion ? 0 : Double(min(i, 9)) * 0.022), value: shown)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(height: min(CGFloat(items.count) * (Self.rowHeight + 2) + 10, 430))
+            .animation(.snappy(duration: 0.18), value: items.map(\.id))
+            .onChange(of: selected) { _, i in if items.indices.contains(i) { proxy.scrollTo(items[i].id) } }
+            .onChange(of: query) { _, _ in if let first = items.first { proxy.scrollTo(first.id) } }
+        }
+    }
+
+    private func hint(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            Text(key).font(.caption2.weight(.semibold))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.09)))
+            Text(label).font(.caption2)
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    /// Selection goes back to the best match in the same step, so a quick ⏎ never opens the previous row.
+    private func type(_ text: String) {
+        guard text != query else { return }
+        query = text
+        selected = 0
+    }
+
+    private func move(_ step: Int) {
+        let count = ProjectSwitcher.filter(all, query).count
+        guard count > 0 else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { selected = (selected + step + count) % count }
+    }
+
+    /// Filtered again here, from what's typed now: ⏎ right after a keystroke can arrive before the list redraws.
+    private func open(_ index: Int) {
+        let items = ProjectSwitcher.filter(all, query)
+        guard items.indices.contains(index) else { return }
+        let item = items[index]
+        nav.closeSwitcher(cancelled: false)
+        // On the canvas: to its windows, if it has any there.
+        if nav.onCanvas, CanvasController.shared.fly(toProject: item.id) { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        nav.switchMode(.workspaces)
+        if let wid = item.workspaceID, let w = store.workspace(wid) {
+            // A workspace with several projects opens on this one's pane.
+            if w.projectIDs.count > 1, let pane = w.spaces.flatMap(\.panes).last(where: { $0.projectID == item.id }) {
+                store.reveal(pane: pane.id, in: wid)
+            } else {
+                store.selectWorkspace(wid)
+            }
+        } else if let p = store.project(item.id) {
+            store.openProject(p)
+        }
+        // The pane you land on takes the keyboard, also when it was already the focused one.
+        if let s = store.selectedSpace, let pane = s.focusedPaneID ?? s.panes.first?.id { store.runtimes[pane]?.focus() }
+    }
+}
+
+private struct SwitcherRow: View {
+    @EnvironmentObject var store: Store
+    let item: ProjectSwitcher.Item
+    let query: String
+    let on: Bool
+    let highlight: Namespace.ID
+    @ViewState private var hover = false
+
+    var body: some View {
         let panes = store.state.workspaces.flatMap(\.spaces).flatMap(\.panes).filter { $0.projectID == item.id }.compactMap { store.runtimes[$0.id] }
         let waiting = panes.contains { $0.isRunning && $0.needsInput }
         let working = panes.contains { $0.isRunning && $0.activity == .working }
-        return HStack(spacing: 10) {
-            Image(systemName: "folder")
-            Text(item.name).fontWeight(.medium).lineLimit(1)
+        HStack(spacing: 10) {
+            Image(systemName: on ? "folder.fill" : "folder")
+                .foregroundStyle(on ? Color.appAccent : Color.secondary)
+                .frame(width: 18)
+            Text(name).lineLimit(1)
             Text(item.workspaceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 8)
             if waiting {
-                Text("Waiting for you").font(.caption).foregroundStyle(.orange)
+                status("Waiting for you", .orange)
             } else if working {
-                Text("Working").font(.caption).foregroundStyle(.green)
+                status("Working", .green)
             } else if let d = item.last {
                 Text(d.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
             }
+            if on { Image(systemName: "return").font(.caption.weight(.semibold)).foregroundStyle(Color.appAccent) }
         }
-        .padding(.horizontal, 10).frame(height: 36)
-        .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color.appAccent.opacity(0.3) : .clear))
+        .padding(.horizontal, 12).frame(maxHeight: .infinity)
+        .background {
+            if on {
+                // One highlight that glides from row to row.
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.appAccent.opacity(0.22))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.appAccent.opacity(0.45)))
+                    .matchedGeometryEffect(id: "selection", in: highlight)
+            } else if hover {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.07))
+            }
+        }
         .contentShape(Rectangle())
+        .onHover { hover = $0 }
     }
 
-    private func move(_ step: Int, _ count: Int) {
-        guard count > 0 else { return }
-        selected = (selected + step + count) % count
-    }
-
-    private func open(_ items: [ProjectSwitcher.Item]) {
-        guard items.indices.contains(selected) else { return }
-        let item = items[selected]
-        nav.closeSwitcher(cancelled: false)
-        NSApp.keyWindow?.makeFirstResponder(nil)   // the pane that appears takes the keyboard
-        nav.switchMode(.workspaces)
-        guard let wid = item.workspaceID, let w = store.workspace(wid) else {
-            if let p = store.project(item.id) { store.openProject(p) }
-            return
+    /// The name with what you typed lit up.
+    private var name: AttributedString {
+        let hits = Set(ProjectSwitcher.matched(item.name, query))
+        var out = AttributedString()
+        for (i, c) in item.name.enumerated() {
+            var piece = AttributedString(String(c))
+            piece.font = Font.body.weight(hits.contains(i) ? .bold : .medium)
+            if hits.contains(i) { piece.foregroundColor = Color.appAccent }
+            out += piece
         }
-        // A workspace with several projects opens on this one's pane.
-        if w.projectIDs.count > 1, let pane = w.spaces.flatMap(\.panes).last(where: { $0.projectID == item.id }) {
-            store.reveal(pane: pane.id, in: wid)
-        } else {
-            store.selectWorkspace(wid)
+        return out
+    }
+
+    private func status(_ label: String, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(label).font(.caption).foregroundStyle(color)
+        }
+    }
+}
+
+/// The search box, as a real AppKit field: it takes the keyboard from the terminal behind it, and gets
+/// ↑↓ ⇥ → ⏎ esc before the text does.
+struct SwitcherField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    /// The whole name ⇥ completes to; nil = nothing to complete.
+    var completion: String?
+    var onMove: (Int) -> Void
+    var onSubmit: () -> Void
+    var onCancel: () -> Void
+
+    static let font = NSFont.systemFont(ofSize: 17)
+    static func width(of text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+
+    final class Field: NSTextField {
+        private var grabbed = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !grabbed else { return }
+            grabbed = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.window?.makeFirstResponder(self)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let f = Field()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = Self.font
+        f.textColor = .labelColor
+        f.placeholderString = placeholder
+        f.cell?.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.delegate = context.coordinator
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return f
+    }
+
+    func updateNSView(_ f: Field, context: Context) {
+        context.coordinator.parent = self
+        guard f.stringValue != text else { return }
+        f.stringValue = text
+        f.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SwitcherField
+        init(_ parent: SwitcherField) { self.parent = parent }
+
+        func controlTextDidChange(_ n: Notification) {
+            guard let f = n.object as? NSTextField else { return }
+            parent.text = f.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            let end = NSRange(location: (textView.string as NSString).length, length: 0)
+            switch command {
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
+            case #selector(NSResponder.insertBacktab(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertTab(_:)):
+                if parent.completion != nil { complete(textView) } else { parent.onMove(1) }
+            case #selector(NSResponder.moveRight(_:)):
+                guard parent.completion != nil, textView.selectedRange() == end else { return false }
+                complete(textView)
+            default: return false
+            }
+            return true
+        }
+
+        /// The whole name, so what you typed takes its capitals and accents too.
+        private func complete(_ editor: NSTextView) {
+            guard let name = parent.completion else { return }
+            editor.insertText(name, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
         }
     }
 }

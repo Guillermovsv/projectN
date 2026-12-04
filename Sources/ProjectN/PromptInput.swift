@@ -16,6 +16,13 @@ struct PromptInput: NSViewRepresentable {
     var onFocus: () -> Void
     var onBlur: () -> Void = {}
     var onKey: (Key) -> Bool = { _ in false }
+    /// A drag the owner takes instead of the text view (true = taken).
+    var onDrop: DropHandler? = nil
+
+    struct DropHandler {
+        var takes: (NSPasteboard) -> Bool
+        var perform: @MainActor (NSPasteboard) -> Void
+    }
 
     static let fontSize: CGFloat = 13
     static func height(lines: Int) -> CGFloat {
@@ -101,6 +108,36 @@ struct PromptInput: NSViewRepresentable {
     final class InputTextView: NSTextView {
         weak var coordinator: Coordinator?
         var placeholder = ""
+        private var takenDrop = false
+
+        override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + FileDrop.pasteboardTypes }
+
+        private func owned(_ sender: NSDraggingInfo) -> DropHandler? {
+            coordinator?.parent.onDrop.flatMap { $0.takes(sender.draggingPasteboard) ? $0 : nil }
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            owned(sender) == nil ? super.draggingEntered(sender) : .copy
+        }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            owned(sender) == nil ? super.draggingUpdated(sender) : .copy
+        }
+
+        override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            owned(sender) == nil ? super.prepareForDragOperation(sender) : true
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            guard let handler = owned(sender) else { return super.performDragOperation(sender) }
+            takenDrop = true
+            handler.perform(sender.draggingPasteboard)
+            return true
+        }
+
+        override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+            if takenDrop { takenDrop = false } else { super.concludeDragOperation(sender) }
+        }
 
         override func becomeFirstResponder() -> Bool {
             let ok = super.becomeFirstResponder()

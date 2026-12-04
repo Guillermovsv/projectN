@@ -456,7 +456,7 @@ struct SidebarFooter: View {
     }
 }
 
-/// Workspaces | Agents | Office switch at the top of the sidebar (⌃⌘1 / ⌃⌘2 / ⌃⌘3).
+/// Workspaces | Agents | Office | Canvas switch at the top of the sidebar (⌃⌘1 … ⌃⌘4).
 struct ViewModeSwitch: View {
     @EnvironmentObject var nav: NavigationModel
     @EnvironmentObject var agents: AgentHarness
@@ -471,7 +471,7 @@ struct ViewModeSwitch: View {
                             Circle().fill(Color.yellow).frame(width: 6, height: 6)
                         }
                     }
-                    .frame(width: 34, height: 22)
+                    .frame(width: 27, height: 22)
                     .background(RoundedRectangle(cornerRadius: 6).fill(nav.mode == m ? Color.primary.opacity(0.12) : .clear))
                     .contentShape(Rectangle())
                 }

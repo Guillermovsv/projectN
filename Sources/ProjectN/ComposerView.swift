@@ -22,37 +22,53 @@ enum PaneDrag {
 
 /// Handles files, images and dragged pane headers dropped on a pane.
 enum PaneDrop {
-    static let types: [UTType] = [.fileURL, .utf8PlainText, .plainText]
+    static let types: [UTType] = FileDrop.types + [.utf8PlainText, .plainText]
 
     @MainActor
     static func handle(_ providers: [NSItemProvider], pane: Pane, workspaceID: UUID, store: Store) -> Bool {
         var handled = false
         for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            if FileDrop.holds(provider) {
                 handled = true
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    DispatchQueue.main.async { attachFile(url, pane: pane, workspaceID: workspaceID, store: store) }
-                }
+                FileDrop.load(provider) { attachFile($0, pane: pane, workspaceID: workspaceID, store: store) }
             } else if provider.canLoadObject(ofClass: NSString.self) {
                 handled = true
                 _ = provider.loadObject(ofClass: NSString.self) { obj, _ in
                     guard let s = obj as? String else { return }
-                    DispatchQueue.main.async {
-                        if let ref = PaneDrag.decode(s) {
-                            guard ref.paneID != pane.id, pane.tool != .terminal else { return }
-                            store.composer(pane.id).addRecipient(ref)
-                        } else if pane.tool != .terminal {
-                            store.composer(pane.id).text += s
-                        } else {
-                            store.runtimes[pane.id]?.send(s)
-                        }
-                    }
+                    DispatchQueue.main.async { attachText(s, pane: pane, store: store) }
                 }
             }
         }
         if handled { store.focusPane(pane.id, in: workspaceID) }
         return handled
+    }
+
+    /// The chat box takes drops itself (AppKit): files and pictures are attached, a pane's title tags it. Plain text
+    /// is left to the text view, which inserts it where you drop it.
+    static func takes(_ pb: NSPasteboard) -> Bool {
+        FileDrop.holds(pb) || pb.string(forType: .string).flatMap(PaneDrag.decode) != nil
+    }
+
+    @MainActor
+    static func handle(_ pb: NSPasteboard, pane: Pane, workspaceID: UUID, store: Store) {
+        if let s = pb.string(forType: .string), PaneDrag.decode(s) != nil {
+            attachText(s, pane: pane, store: store)
+        } else {
+            FileDrop.load(pb) { attachFile($0, pane: pane, workspaceID: workspaceID, store: store) }
+        }
+        store.focusPane(pane.id, in: workspaceID)
+    }
+
+    @MainActor
+    private static func attachText(_ s: String, pane: Pane, store: Store) {
+        if let ref = PaneDrag.decode(s) {
+            guard ref.paneID != pane.id, pane.tool != .terminal else { return }
+            store.composer(pane.id).addRecipient(ref)
+        } else if pane.tool != .terminal {
+            store.composer(pane.id).text += s
+        } else {
+            store.runtimes[pane.id]?.send(s)
+        }
     }
 
     @MainActor
@@ -111,7 +127,9 @@ struct ComposerView: View, Equatable {
             ComposerEditor(state: state, placeholder: placeholder, focusTrigger: focusTrigger,
                         onSubmit: send, onAt: { showMentions = true },
                         onFocus: { focused = true; store.focusPane(pane.id, in: workspaceID) },
-                        onBlur: { focused = false }, onKey: promptKey)
+                        onBlur: { focused = false }, onKey: promptKey,
+                        onDrop: .init(takes: PaneDrop.takes,
+                                      perform: { PaneDrop.handle($0, pane: pane, workspaceID: workspaceID, store: store) }))
                 .frame(height: PromptInput.height(lines: 4))
                 .popover(isPresented: $showMentions, arrowEdge: .top) { mentionPicker }
             // Full controls when there's room; icon-only model/effort/permission menus when the pane is narrow.
@@ -350,10 +368,11 @@ private struct ComposerEditor: View {
     let onFocus: () -> Void
     let onBlur: () -> Void
     let onKey: (PromptInput.Key) -> Bool
+    let onDrop: PromptInput.DropHandler
 
     var body: some View {
         PromptInput(text: $state.text, placeholder: placeholder, lines: 4, focusTrigger: focusTrigger,
-                    onSubmit: onSubmit, onAt: onAt, onFocus: onFocus, onBlur: onBlur, onKey: onKey)
+                    onSubmit: onSubmit, onAt: onAt, onFocus: onFocus, onBlur: onBlur, onKey: onKey, onDrop: onDrop)
     }
 }
 

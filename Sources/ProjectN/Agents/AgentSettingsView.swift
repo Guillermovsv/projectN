@@ -427,7 +427,7 @@ struct AgentEditor: View {
         Section("Delegation") {
             Toggle("Can delegate to other agents", isOn: $draft.canDelegate)
             Text(draft.canDelegate
-                 ? "Can list agents, hand them tasks, follow them, create projects (with your approval), and decide its agents' gray-area approvals and questions. Claude Code only."
+                 ? "Can list agents, hand them tasks, follow them, create projects (with your approval), and decide its agents' gray-area approvals and questions. Each agent it starts gets its own pane: the CLI's built-in subagents are turned off."
                  : "Works on its own. It can still ask whoever gave it the task.")
                 .font(.caption).foregroundStyle(.secondary)
             if draft.canDelegate {

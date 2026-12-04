@@ -34,11 +34,27 @@ extension AgentHarness {
         ctx.env["PROJECTN_AGENT_TASK"] = tid.uuidString
         // Questions and waits can take long: don't let Claude Code give up on ProjectN's tools early.
         ctx.env["MCP_TOOL_TIMEOUT"] = String(max(60, (profile(t.agentID)?.timeoutMinutes ?? 30) * 60) * 1000)
+        // Added here rather than saved with the pane, so panes restored from before get it too.
+        if profile(t.agentID)?.canDelegate == true, AgentBridge.helperPath != nil {
+            ctx.args = Self.noNativeSubagentArgs(t.runtime)
+        }
         // Codex: HTTP header values (auth tokens) reach its MCP servers through the environment, not argv.
         if t.runtime == .codexCLI, let p = profile(t.agentID) {
             for (k, v) in MCPConfig.codexOverrides(raw: agentMCPServers(task: t, profile: p)).env { ctx.env[k] = v }
         }
         return ctx
+    }
+
+    /// Turns off the CLI's own subagents. A coordinator delegates with `delegate_task`, so every agent it starts
+    /// has its pane and its task; the CLI's subagents run unseen inside the coordinator's session.
+    static func noNativeSubagentArgs(_ runtime: AgentRuntime) -> [String] {
+        switch runtime {
+        // One token: the flag takes a list and would swallow what follows it.
+        case .claudeCode: return ["--disallowedTools=Agent,Task,Workflow"]
+        // `--disable multi_agent` / `multi_agent_v2` leave spawn_agent in place (checked on Codex 0.173).
+        case .codexCLI: return ["-c", "agents.enabled=false"]
+        case .cursorCLI: return []
+        }
     }
 
     /// The MCP servers an agent gets in a project, whatever its runtime: Claude Code's (yours, then the

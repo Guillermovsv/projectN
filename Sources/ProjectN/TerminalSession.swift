@@ -90,6 +90,21 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
 
     var needsInput: Bool { if case .needsInput = activity { return true }; return false }
 
+    /// What the question on screen is about: the text right above it (the command to run, the file to edit).
+    var promptContext: String? {
+        guard case .needsInput(let question) = activity, let screen = cachedScreen else { return nil }
+        return Self.promptContext(screen, question: question)
+    }
+
+    nonisolated static func promptContext(_ screen: [String], question: String) -> String? {
+        let frame = CharacterSet(charactersIn: "│┃║╭╮╰╯─━═ ").union(.whitespaces)
+        let lines = screen.map { $0.trimmingCharacters(in: frame) }
+        guard let at = lines.lastIndex(where: { !$0.isEmpty && ($0.contains(question) || question.contains($0)) }) else { return nil }
+        // The paragraph above the question.
+        let above = lines[..<at].reversed().drop { $0.isEmpty }.prefix { !$0.isEmpty }.reversed().joined(separator: " ")
+        return above.isEmpty ? nil : above
+    }
+
     /// Re-reads the screen; publishes only when the state changes. Returns true on change.
     @discardableResult
     func refreshActivity() -> Bool {

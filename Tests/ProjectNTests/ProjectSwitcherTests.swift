@@ -22,4 +22,17 @@ struct ProjectSwitcherTests {
         #expect(ProjectSwitcher.filter(items(), "cafe").map(\.name) == ["Client Finder"])
         #expect(ProjectSwitcher.filter(items(), "f").map(\.name) == ["Florina", "Client Finder"])
     }
+
+    @Test func completesAndMatchesWhatYouType() {
+        #expect(ProjectSwitcher.completion("flo", "Florina") == "rina")
+        #expect(ProjectSwitcher.completion("cafe", "Café CRM") == " CRM")
+        #expect(ProjectSwitcher.completion("rina", "Florina") == nil && ProjectSwitcher.completion("", "Florina") == nil)
+        #expect(ProjectSwitcher.completion("Florina", "Florina") == nil)
+        #expect(ProjectSwitcher.matched("Client Finder", "cf") == [0, 7])
+        #expect(ProjectSwitcher.matched("Client Finder", "find") == [7, 8, 9, 10])
+        #expect(ProjectSwitcher.matched("Client Finder", "ln").isEmpty)
+        let items = ["Florina 2", "Client Finder", "Florina"].map { ProjectSwitcher.Item(id: UUID(), name: $0, workspaceName: "") }
+        #expect(ProjectSwitcher.filter(items, "florina").map(\.name) == ["Florina", "Florina 2"])
+        #expect(ProjectSwitcher.filter(items, "clfi").map(\.name) == ["Client Finder"])
+    }
 }

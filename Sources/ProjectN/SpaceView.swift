@@ -255,6 +255,9 @@ struct PaneView: View {
     var onToggleMaximize: () -> Void = {}
     let onRename: () -> Void
     @ViewState private var dropTargeted = false
+    @Environment(\.modeActive) private var active
+
+    private struct Shown: Equatable { let pane: UUID, active: Bool }
 
     var body: some View {
         let runtime = store.runtimes[pane.id]
@@ -305,9 +308,10 @@ struct PaneView: View {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(borderColor(runtime), lineWidth: (runtime?.needsInput == true || (isFocused && showFocusRing)) ? 1.5 : 1)
         )
-        .task(id: pane.id) {
-            // After a relaunch the pane exists but its process doesn't: start it and resume.
-            store.ensureStarted(pane.id, in: workspaceID)
+        .task(id: Shown(pane: pane.id, active: active)) {
+            // After a relaunch the pane exists but its process doesn't: start it and resume. Not behind the canvas,
+            // where panes may sleep; coming back here starts them again.
+            if active || store.canvasPaneIDs == nil { store.ensureStarted(pane.id, in: workspaceID) }
         }
     }
 }

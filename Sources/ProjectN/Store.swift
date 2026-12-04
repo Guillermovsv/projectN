@@ -55,6 +55,8 @@ final class Store: ObservableObject {
         var env: [String: String] = [:]
         /// Only these stored API keys are exported (not every key like ordinary panes).
         var apiKeyNames: [String] = []
+        /// CLI arguments every launch of this pane gets, on top of the ones saved with it.
+        var args: [String] = []
     }
     var agentLaunchContext: ((Pane) -> AgentLaunchContext)?
     private let discoveryQueue = DispatchQueue(label: "dev.projectn.discovery", qos: .utility)
@@ -216,10 +218,14 @@ final class Store: ObservableObject {
 
     // MARK: Idle sleep (RAM)
 
+    /// In the Canvas view: the panes whose terminal is live there (nil in the other views). The selected space is
+    /// covered then, and a window that's only a picture doesn't keep its pane awake.
+    var canvasPaneIDs: Set<UUID>? = UserDefaults.standard.string(forKey: "viewMode") == NavigationModel.Mode.canvas.rawValue ? [] : nil
+
     /// Panes on screen right now (the selected space, plus a pane opened over it).
     var visiblePaneIDs: Set<UUID> {
-        var visible = Set<UUID>()
-        if let s = selectedSpace { visible.formUnion(s.panes.map(\.id)) }
+        var visible = canvasPaneIDs ?? []
+        if canvasPaneIDs == nil, let s = selectedSpace { visible.formUnion(s.panes.map(\.id)) }
         if let id = focusOverride?.paneID { visible.insert(id) }
         return visible
     }
@@ -600,6 +606,7 @@ final class Store: ObservableObject {
         let options = LaunchCatalog.explicit(pane.launchOptions, tool: pane.tool, settings: settings)
         var settings = self.settings
         var agentEnv: [String: String] = [:]
+        var requiredArgs: [String] = []
         if pane.isAgentPane {
             // Agents get their own MCP servers (in agentArgs) and only their own API keys.
             let ctx = agentLaunchContext?(pane) ?? AgentLaunchContext()
@@ -607,9 +614,10 @@ final class Store: ObservableObject {
             settings.claudeUseAppMCP = false
             settings.codexUseAppMCP = false
             agentEnv = ctx.env
+            requiredArgs = ctx.args
         }
         let requestedMode = mode
-        let extraArgs = pane.agentArgs ?? []
+        let extraArgs = (pane.agentArgs ?? []) + requiredArgs
         // A first message handed over by the agent harness; consumed by this launch only.
         let initialPrompt = initialPrompts.removeValue(forKey: pane.id)
         let exitMarker = pane.isAgentPane ? AgentStore.exitMarker(pane.id) : nil
