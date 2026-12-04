@@ -5,6 +5,7 @@ import SwiftUI
 struct CanvasView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var nav: NavigationModel
+    @EnvironmentObject var assistant: AssistantController
     @ObservedObject private var canvas = CanvasController.shared
 
     var body: some View {
@@ -12,7 +13,13 @@ struct CanvasView: View {
             CanvasSurface(store: store)
             CanvasHUD(canvas: canvas)
         }
-        .onDisappear { canvas.left(stillCanvas: nav.mode == .canvas) }
+        .onDisappear {
+            canvas.left(stillCanvas: nav.mode == .canvas, toWorkspaces: nav.mode == .workspaces)
+            assistant.leftCanvas()
+        }
+        .sheet(item: Binding(get: { canvas.renamingBoard.map(Renamed.init) }, set: { canvas.renamingBoard = $0?.id })) { r in
+            RenameSheet(title: "Rename Board", initial: canvas.file.boards.first { $0.id == r.id }?.name ?? "") { canvas.renameBoard(r.id, to: $0) }
+        }
         .sheet(item: Binding(get: { canvas.renaming.map(Renamed.init) }, set: { canvas.renaming = $0?.id })) { r in
             if let (w, p) = canvas.locate(r.id) {
                 RenameSheet(title: "Rename Pane", initial: store.paneTitle(p)) { store.renamePane(r.id, in: w.id, to: $0) }

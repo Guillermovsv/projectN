@@ -6,7 +6,8 @@ Different from the plan:
 - The look follows the reference: breadcrumb top left, tools top right, views, Settings and options top centre.
 - Windows snap to a 20-point grid and zoom rests on 5 % steps, so text lands on whole pixels at any zoom.
 - No preview cache: a picture is never larger than its window on screen, so together they can't outgrow the screen.
-- Video keeps playing during gestures. Not built: browser windows, notes, several boards, multi-selection.
+- Video keeps playing during gestures.
+- Added 2026-12-04: web page windows, notes, several boards, multi-selection; a chat box in every agent window instead of one docked; a board with all panes and one per project that fill themselves (⌘K moves between them); a blank background by default (the engraving is gone).
 - Not tested on a 2x display: both screens here run at 1x.
 
 Measured (release build, 28 windows, 1500×900): about +60 MB with plain terminals, up to +100 MB with six live and chat boxes; all 28 printing: 4 % CPU

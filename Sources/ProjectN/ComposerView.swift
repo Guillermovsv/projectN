@@ -89,6 +89,10 @@ struct ComposerView: View, Equatable {
     let pane: Pane
     let workspaceID: UUID
     let runtime: TerminalSession?
+    /// The text area takes the height it's given (canvas windows, where you size it) instead of four lines.
+    var fills = false
+    /// ⌘⏎ sends. Off where many chat boxes are on screen at once.
+    var commandReturn = true
 
     @ViewState private var focused = false
     @ViewState private var focusTrigger = 0
@@ -102,7 +106,9 @@ struct ComposerView: View, Equatable {
     /// The agent shows a question or a menu and is waiting for your answer.
     @ViewState private var waiting: Bool
 
-    init(state: Store.ComposerState, pane: Pane, workspaceID: UUID, runtime: TerminalSession?) {
+    init(state: Store.ComposerState, pane: Pane, workspaceID: UUID, runtime: TerminalSession?, fills: Bool = false, commandReturn: Bool = true) {
+        self.fills = fills
+        self.commandReturn = commandReturn
         self.state = state
         self.pane = pane
         self.workspaceID = workspaceID
@@ -116,7 +122,7 @@ struct ComposerView: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state === rhs.state && lhs.pane == rhs.pane && lhs.workspaceID == rhs.workspaceID
-            && lhs.runtime === rhs.runtime
+            && lhs.runtime === rhs.runtime && lhs.fills == rhs.fills
     }
 
     var body: some View {
@@ -130,14 +136,14 @@ struct ComposerView: View, Equatable {
                         onBlur: { focused = false }, onKey: promptKey,
                         onDrop: .init(takes: PaneDrop.takes,
                                       perform: { PaneDrop.handle($0, pane: pane, workspaceID: workspaceID, store: store) }))
-                .frame(height: PromptInput.height(lines: 4))
+                .frame(minHeight: fills ? 17 : PromptInput.height(lines: 4), maxHeight: fills ? .infinity : PromptInput.height(lines: 4))
                 .popover(isPresented: $showMentions, arrowEdge: .top) { mentionPicker }
             // Full controls when there's room; icon-only model/effort/permission menus when the pane is narrow.
             // Decided from the measured width, not ViewThatFits: that built and measured both sets of native
             // menus in every pane on each layout pass, which made opening a space or the Agents view take seconds.
             controls(compact: compact)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: fills ? .infinity : nil, alignment: .leading)
         .onGeometryChange(for: Bool.self) { proxy in
             proxy.size.width < LaunchOptionMenus.fullControlsWidth(pane: pane, settings: store.settings)
         } action: { compact = $0 }
@@ -288,7 +294,7 @@ struct ComposerView: View, Equatable {
             .buttonStyle(.plain)
             .hoverHighlight(cornerRadius: 14, inset: 2)
             .disabled(!canSend)
-            .keyboardShortcut(.return, modifiers: [.command])
+            .keyboardShortcut(commandReturn ? KeyboardShortcut(.return, modifiers: [.command]) : nil)
             .help(!state.recipients.isEmpty ? "Send to tagged agents (⏎ · ⇧⏎ for a new line)"
                   : answersPrompt ? "Press Return in \(pane.tool.label) (confirms the highlighted option)"
                   : "Send to \(pane.tool.label) (⏎ · ⇧⏎ for a new line)")

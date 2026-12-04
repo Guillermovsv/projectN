@@ -6,6 +6,7 @@ struct CanvasHUD: View {
     @ViewState private var barHovered = false
     @ViewState private var hideBar: DispatchWorkItem?
     @ViewState private var width = 1400.0
+    @EnvironmentObject var assistant: AssistantController
 
     var body: some View {
         let barShown = canvas.barPinned || barHovered
@@ -31,11 +32,12 @@ struct CanvasHUD: View {
                 VStack { Color.clear.frame(height: 5).contentShape(Rectangle()).onHover(perform: hover); Spacer(minLength: 0) }
             }
             if canvas.windows.isEmpty { CanvasEmpty(canvas: canvas) }
+            if !canvas.docksShown { CanvasFloatingAsk(orb: assistant.orb) }
             if canvas.docksShown {
                 HStack { CanvasAreas(canvas: canvas).padding(.leading, 8); Spacer(minLength: 0) }
                 VStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    if canvas.chatVisible { CanvasChat(canvas: canvas) }
+                    if !canvas.selection.isEmpty { CanvasSelection(canvas: canvas) }
                     ZStack(alignment: .bottom) {
                         HStack(alignment: .bottom) {
                             if width > 1250 { extras }
@@ -85,10 +87,16 @@ private struct CanvasBreadcrumb: View {
 
     var body: some View {
         let focused = canvas.focusedID.flatMap { canvas.locate($0) }
-        let project = focused.flatMap { store.project($0.pane.projectID) }
+        let project = (canvas.board.projectID ?? focused?.pane.projectID).flatMap { store.project($0) }
         HStack(spacing: 8) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 18, height: 18)
             Text("ProjectN").fontWeight(.semibold)
+            // A project's canvas is named by the project.
+            if canvas.board.projectID == nil {
+                chevron
+                Menu { CanvasBoardItems(canvas: canvas) } label: { Text(canvas.board.name).lineLimit(1) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Boards")
+            }
             chevron
             projects(project)
             if let branch = focused.flatMap({ canvas.branch(of: $0.pane) }) {
@@ -108,18 +116,18 @@ private struct CanvasBreadcrumb: View {
     private var chevron: some View { Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary) }
 
     private func projects(_ current: Project?) -> some View {
-        let ids = Set(canvas.windows.compactMap { canvas.locate($0.id)?.pane.projectID })
-        return HStack(spacing: 6) {
+        HStack(spacing: 6) {
             if let current {
                 Text(current.name.prefix(2).uppercased()).font(.system(size: 8, weight: .heavy)).foregroundStyle(.white)
                     .frame(width: 18, height: 16).background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: CanvasStyle.coral)))
             }
             Menu {
-                ForEach(store.state.projects.filter { ids.contains($0.id) }) { p in Button(p.name) { canvas.fly(toProject: p.id) } }
-                if ids.isEmpty { Text("No windows yet") }
+                if let all = canvas.file.boards.first(where: { $0.all == true }) { Button("All panes") { canvas.switchBoard(all.id) } }
+                Divider()
+                ForEach(store.state.projects) { p in Button(p.name) { canvas.showProject(p.id) } }
             } label: { Text(current?.name ?? "All projects").fontWeight(.semibold) }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help("Go to a project's windows")
+            .help("Go to a project's canvas (⌘K)")
         }
     }
 }
@@ -179,26 +187,30 @@ private struct CanvasOptions<L: View>: View {
     var body: some View {
         Menu {
             Section("Background") {
+                Button("Blank") { canvas.setBackground { $0.kind = .blank; $0.file = nil } }
+                Button("Theme Gradient") { canvas.setBackground { $0.kind = .theme; $0.file = nil } }
                 Button("Choose Image, GIF or Video…") { canvas.pickBackground() }
-                Button("The Alchemist (Bruegel)") { canvas.setBackground { $0.kind = .engraving; $0.file = nil } }
-                Button("Theme Colors") { canvas.setBackground { $0.kind = .theme; $0.file = nil } }
                 Picker("Dim", selection: Binding(get: { canvas.file.background.dim }, set: { v in canvas.setBackground { $0.dim = v } })) {
                     ForEach([0, 0.2, 0.4, 0.6, 0.8], id: \.self) { Text("\(Int($0 * 100)) %").tag($0) }
                 }
                 Toggle("Pause Video When ProjectN Isn't Active", isOn: Binding(
                     get: { canvas.file.background.pauseInBackground }, set: { v in canvas.setBackground { $0.pauseInBackground = v } }))
             }
+            Section("Board") { CanvasBoardItems(canvas: canvas) }
             Section {
+                Button("New Web Page") { canvas.addBrowser() }
+                Button("New Note") { canvas.addNote() }
                 Button("Tidy Windows") { canvas.tidy() }
                 Button("Fit All Windows (⌘0)") { canvas.fitAll() }
             }
             Section {
+                Toggle("Chat Boxes", isOn: $canvas.chatShown)
                 Toggle("Keep the Top Bar Visible (⌘B)", isOn: $canvas.barPinned)
                 Toggle("Show Docks (⇧⌘B)", isOn: $canvas.docksShown)
             }
         } label: { label() }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().handCursor()
-        .help("Background, tidy and bars")
+        .help("Background, boards, tidy and bars")
     }
 }
 
@@ -215,16 +227,8 @@ private struct CanvasInbox<L: View>: View {
             .buttonStyle(.hover)
             .help(waiting.isEmpty ? "Nothing needs you" : "\(waiting.count) waiting for you")
             .popover(isPresented: $shown) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if waiting.isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(8) }
-                    ForEach(waiting) { e in
-                        Button { shown = false; canvas.show(e.id) } label: {
-                            CanvasPaneRow(title: store.paneTitle(e.pane), detail: store.project(e.pane.projectID)?.name ?? "", tool: e.pane.tool)
-                        }
-                        .buttonStyle(.plain).hoverHighlight(inset: 0)
-                    }
-                }
-                .padding(8).frame(width: 280)
+                ActivityView(open: { e in shown = false; canvas.show(e.pane.id) })
+                    .frame(width: 340, height: 460)
             }
     }
 }
@@ -233,7 +237,7 @@ private struct CanvasPaneRow: View {
     let title: String, detail: String, tool: Tool
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: tool.symbol).foregroundStyle(toolColor(tool)).frame(width: 18)
+            Image(nsImage: ToolLogo.image(tool, size: 18))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).lineLimit(1)
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -280,58 +284,35 @@ private struct CanvasDock: View {
             ForEach(Tool.allCases) { t in
                 Menu {
                     ForEach(store.state.projects) { p in Button(p.name) { canvas.newPane(t, projectID: p.id) } }
-                } label: { Image(systemName: t.symbol).frame(width: 26, height: 26) } primaryAction: { canvas.newPane(t) }
+                } label: { Image(nsImage: ToolLogo.image(t, size: 22)) } primaryAction: { canvas.newPane(t) }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().hoverHighlight(inset: 0)
                 .help("New \(t.label) in \(canvas.currentProjectID.flatMap { store.project($0)?.name } ?? "a project") · hold to choose the project")
             }
+            Divider().frame(height: 18)
+            Button { canvas.addBrowser() } label: { Image(systemName: "globe").frame(width: 26, height: 26).contentShape(Rectangle()) }
+                .buttonStyle(.plain).hoverHighlight(inset: 0).help("New web page")
+            Button { canvas.addNote() } label: { Image(systemName: "note.text").frame(width: 26, height: 26).contentShape(Rectangle()) }
+                .buttonStyle(.plain).hoverHighlight(inset: 0).help("New note")
         }
         .padding(.horizontal, 8).frame(height: 42)
         .canvasBar()
     }
 
     private var ask: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Button { canvas.chatShown.toggle() } label: { Image(systemName: canvas.chatShown ? "text.bubble.fill" : "text.bubble") }
-                .buttonStyle(ChromeButtonStyle()).help("Show the chat box of the focused agent")
-            if !compact {
-                Button { panel.show(.assistant) } label: {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Ask N").fontWeight(.semibold)
-                        Text("Click to type or talk").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                    .frame(width: 150, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).handCursor()
-            }
-            Button { panel.show(.assistant); assistant.toggleListening() } label: {
-                Label("Talk", systemImage: "mic.fill").fixedSize().padding(.horizontal, 8).frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
-            }
-            .buttonStyle(.plain).handCursor().help("Talk to the assistant")
-            Button { panel.show(.assistant) } label: {
-                Image(systemName: RightPanelModel.Tab.assistant.symbol).foregroundStyle(.white)
-                    .frame(width: 28, height: 28).background(Circle().fill(Color(nsColor: CanvasStyle.coral)))
-            }
-            .buttonStyle(.plain).handCursor().help("Assistant")
+                .buttonStyle(ChromeButtonStyle()).help(canvas.chatShown ? "Hide the chat boxes" : "Show a chat box in every agent window")
+                .frame(width: 34, height: 42)
+                .canvasBar()
+            CanvasAsk(orb: assistant.orb, compact: compact)
         }
-        .padding(.horizontal, 8).frame(height: 42)
-        .canvasBar()
     }
 
     private var inbox: some View {
         let waiting = store.needsInputCount > 0
-        return CanvasInbox(canvas: canvas) { n in
-            HStack(spacing: 8) {
-                Image(systemName: "tray")
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Inbox").fontWeight(.semibold)
-                    Text(n == 0 ? "all clear" : n == 1 ? "1 needs you" : "\(n) need you").font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(n == 0 ? Color.secondary : amber)
-                }
-            }
-        }
-        .padding(.horizontal, 6).frame(height: 42)
-        .canvasBar(border: waiting ? amber.opacity(0.7) : .primary.opacity(0.1))
+        return CanvasInbox(canvas: canvas) { _ in CanvasInboxLabel() }
+            .padding(.horizontal, 6).frame(height: 42)
+            .canvasBar(border: waiting ? amber.opacity(0.7) : .primary.opacity(0.1))
     }
 }
 
@@ -365,21 +346,47 @@ private struct CanvasPanePicker: View {
     }
 }
 
-/// One chat box, for the focused agent.
-private struct CanvasChat: View {
-    @EnvironmentObject var store: Store
+/// With the docks hidden, Ask N still appears while you're talking.
+private struct CanvasFloatingAsk: View {
+    @ObservedObject var orb: AssistantOrbModel
+
+    var body: some View {
+        if orb.phase != .idle {
+            VStack { Spacer(); CanvasAsk(orb: orb, compact: false).padding(.bottom, 14) }
+        }
+    }
+}
+
+/// Boards to switch between, and what you can do with this one.
+private struct CanvasBoardItems: View {
     @ObservedObject var canvas: CanvasController
 
     var body: some View {
-        if let id = canvas.focusedID, let (w, pane) = canvas.locate(id) {
-            ComposerView(state: store.composer(id), pane: pane, workspaceID: w.id, runtime: store.runtimes[id])
-                .equatable()
-                .id(id)
-                .padding(.top, 4)
-                .frame(width: 640)
-                .fixedSize(horizontal: false, vertical: true)
-                .canvasBar()
+        ForEach(canvas.file.boards) { b in
+            Toggle(b.name, isOn: Binding(get: { b.id == canvas.board.id }, set: { _ in canvas.switchBoard(b.id) }))
         }
+        Divider()
+        Button("New Board") { canvas.newBoard() }
+        Button("Rename This Board…") { canvas.renamingBoard = canvas.board.id }
+        Button("Delete This Board") { canvas.deleteBoard(canvas.board.id) }.disabled(canvas.file.boards.count < 2 || canvas.board.all == true)
+    }
+}
+
+/// What to do with the windows you picked.
+private struct CanvasSelection: View {
+    @ObservedObject var canvas: CanvasController
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("\(canvas.selection.count) selected").fontWeight(.semibold)
+            Button("Tidy") { canvas.tidy() }.disabled(canvas.selection.count < 2)
+            Button("Take Off") { canvas.removeCurrent() }
+            Button("Done") { canvas.select([]) }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12).frame(height: 36)
+        .canvasBar()
+        .fixedSize()
     }
 }
 
@@ -502,7 +509,7 @@ private struct CanvasEmpty: View {
         let running = canvas.runningElsewhere.count
         VStack(spacing: 12) {
             Text("Your canvas is empty").font(.title2.bold())
-            Text("Add panes from the dock below. Scroll or drag to move around, pinch or ⌘ + scroll to zoom.").foregroundStyle(.secondary)
+            Text("Add panes, web pages and notes from the dock below. Scroll or drag to move around, pinch or ⌘ + scroll to zoom,\n⇧ + drag to pick several windows.").multilineTextAlignment(.center).foregroundStyle(.secondary)
             if running > 0 { Button("Add all \(running) running panes") { canvas.add(canvas.runningElsewhere) } }
         }
         .padding(24)

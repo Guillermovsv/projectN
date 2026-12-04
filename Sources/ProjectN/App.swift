@@ -419,7 +419,9 @@ struct AppCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.command, .option])
             }
             Button("Talk to Assistant") {
-                if assistant.floating {
+                if nav.onCanvas {
+                    assistant.toggleListening()
+                } else if assistant.floating {
                     if FloatingAssistant.shared.isVisible { assistant.toggleListening() } else {
                         FloatingAssistant.shared.show()
                         assistant.startListening()
@@ -442,6 +444,9 @@ struct AppCommands: Commands {
                 Button("Zoom In") { canvas.zoom(by: 1.1) }.keyboardShortcut("+", modifiers: [.command])
                 Button("Zoom Out") { canvas.zoom(by: 0.9) }.keyboardShortcut("-", modifiers: [.command])
                 Button("Tidy Windows") { canvas.tidy() }
+                Button("New Web Page") { canvas.addBrowser() }
+                Button("New Note") { canvas.addNote() }
+                Button("New Board") { canvas.newBoard() }
                 Divider()
                 Button("Keep Project Bar Visible / Auto-Hide") { canvas.barPinned.toggle() }.keyboardShortcut("b", modifiers: [.command])
                 Button("Show / Hide Docks") { canvas.docksShown.toggle() }.keyboardShortcut("b", modifiers: [.command, .shift])
@@ -461,7 +466,7 @@ struct AppCommands: Commands {
                 .disabled(nav.onCanvas ? store.state.projects.isEmpty : current == nil || current!.1.isFull || current!.0.projectIDs.isEmpty)
             }
             Button(nav.onCanvas ? "Take Window Off the Canvas" : "Close Pane") {
-                if nav.onCanvas { if let id = canvas.focusedID { canvas.remove(id) } } else if let (w, s) = current, let p = s.focusedPaneID { store.closePane(p, in: w.id) }
+                if nav.onCanvas { canvas.removeCurrent() } else if let (w, s) = current, let p = s.focusedPaneID { store.closePane(p, in: w.id) }
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
             .disabled(!nav.onCanvas && current?.1.focusedPaneID == nil)

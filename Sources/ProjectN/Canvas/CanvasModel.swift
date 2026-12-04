@@ -53,11 +53,22 @@ struct CanvasCamera: Codable, Equatable {
 /// Room taken by the bars floating over the board.
 struct CanvasInsets: Equatable { var top = 52.0, left = 66.0, bottom = 88.0, right = 20.0 }
 
-/// A pane on the board. Array order is stacking order (last = in front).
+/// A window on the board: a pane, a web page or a note. Array order is stacking order (last = in front).
 struct CanvasWindow: Codable, Equatable, Identifiable {
-    var id: UUID { paneID }
-    var paneID: UUID
+    enum Kind: String, Codable { case pane, browser, note }
+    /// The pane's id; a web page or note has one of its own.
+    var id: UUID
     var frame: CGRect
+    var kind: Kind?
+    /// A note's text, or the address a web page is on.
+    var text: String?
+    /// Height of an agent's chat box (nil = the usual one).
+    var chat: Double?
+    var chatHidden: Bool?
+
+    var type: Kind { kind ?? .pane }
+
+    enum CodingKeys: String, CodingKey { case id = "paneID", frame, kind, text, chat, chatHidden }
 }
 
 struct CanvasArea: Codable, Equatable, Identifiable {
@@ -67,8 +78,8 @@ struct CanvasArea: Codable, Equatable, Identifiable {
 }
 
 struct CanvasBackground: Codable, Equatable {
-    enum Kind: String, Codable { case engraving, theme, image, video }
-    var kind = Kind.engraving
+    enum Kind: String, Codable { case blank, theme, image, video }
+    var kind = Kind.blank
     /// File name in ~/.projectn/backgrounds.
     var file: String?
     /// 0 = as is, 1 = black.
@@ -77,25 +88,41 @@ struct CanvasBackground: Codable, Equatable {
     var pauseInBackground = true
 }
 
-struct CanvasBoard: Codable, Equatable {
+struct CanvasBoard: Codable, Equatable, Identifiable {
     var id = UUID()
     var name = "Canvas"
     var camera = CanvasCamera()
     var windows: [CanvasWindow] = []
     var areas: [CanvasArea] = []
+    /// Shows every pane of every workspace, on its own.
+    var all: Bool?
+    /// Shows every pane of one project, on its own.
+    var projectID: UUID?
+    /// Panes you took off a board that fills itself, so they stay off.
+    var hidden: [UUID]?
+
+    /// Keeps itself in step with the workspaces (a board of your own holds what you put on it).
+    var mirrors: Bool { all == true || projectID != nil }
+
+    static var everything: CanvasBoard { CanvasBoard(name: "All panes", all: true) }
 }
 
 /// ~/.projectn/canvas.json. Apart from state.json, so an older build can't drop it. A list of boards, so more than one
 /// can be offered later.
 struct CanvasFile: Codable, Equatable {
-    var boards = [CanvasBoard()]
+    var boards = [CanvasBoard.everything]
+    /// The board on screen.
+    var current: UUID?
     var background = CanvasBackground()
 
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         boards = (try? c.decode([CanvasBoard].self, forKey: .boards)) ?? []
-        if boards.isEmpty { boards = [CanvasBoard()] }
+        if boards.isEmpty { boards = [CanvasBoard.everything] }
+        // From before boards filled themselves: the first one becomes the board with everything.
+        if !boards.contains(where: { $0.all == true }) { boards[0].all = true }
+        current = try? c.decode(UUID.self, forKey: .current)
         background = (try? c.decode(CanvasBackground.self, forKey: .background)) ?? CanvasBackground()
     }
 }
@@ -107,9 +134,19 @@ enum CanvasDetail: Equatable { case hidden, chip, preview, live }
 enum CanvasLayout {
     static let grid = 20.0
     static let gap = 20.0
-    static let defaultSize = CGSize(width: 760, height: 520)
+    static let defaultSize = CGSize(width: 760, height: 640)
+    static let browserSize = CGSize(width: 900, height: 640)
+    static let noteSize = CGSize(width: 380, height: 300)
     static let minSize = CGSize(width: 360, height: 240)
+    static let chatHeight = 120.0
+    static let minChatHeight = 80.0
+    /// What a terminal keeps however tall its chat box is made.
+    static let minBodyHeight = 80.0
     static let maxLive = 6
+    /// A web page costs far more than a terminal.
+    static let maxLiveBrowsers = 3
+    /// Web pages kept loaded, on screen or not.
+    static let maxLoadedBrowsers = 4
     /// Windows this close to the view (points on screen) are drawn before they come into it.
     static let margin = 200.0
     /// Narrower than this on screen: only a title.
@@ -125,28 +162,38 @@ enum CanvasLayout {
         windows.isEmpty ? nil : windows.dropFirst().reduce(windows[0].frame) { $0.union($1.frame) }
     }
 
+    /// A chat box of `wanted` height in a window with `available` points under its header.
+    static func chat(_ wanted: Double?, available: Double) -> Double {
+        min(max(wanted ?? chatHeight, minChatHeight), max(available - minBodyHeight, minChatHeight))
+    }
+
     /// `running`: panes that have a terminal. `current`: the detail each window has now, so one on the edge of a limit
     /// doesn't flip back and forth.
     static func details(_ windows: [CanvasWindow], camera: CanvasCamera, viewport: CGSize, focused: UUID?,
                         running: Set<UUID>, current: [UUID: CanvasDetail], maxLive: Int = maxLive) -> [UUID: CanvasDetail] {
         let view = camera.visible(viewport), near = view.insetBy(dx: -margin / camera.scale, dy: -margin / camera.scale)
         var out: [UUID: CanvasDetail] = [:]
-        var candidates: [(id: UUID, rank: Double)] = []
+        var candidates: [(id: UUID, rank: Double, kind: CanvasWindow.Kind)] = []
         for (z, w) in windows.enumerated() {
             guard w.frame.intersects(near) else { out[w.id] = .hidden; continue }
             guard w.frame.width * camera.scale >= chipWidth else { out[w.id] = .chip; continue }
+            // A note is only text: it's always itself.
+            if w.type == .note { out[w.id] = .live; continue }
             out[w.id] = .preview
             let shown = w.frame.intersection(view)
-            guard running.contains(w.id), !shown.isEmpty else { continue }
+            guard w.type == .browser || running.contains(w.id), !shown.isEmpty else { continue }
             let wasLive = current[w.id] == .live
             if w.id == focused {
-                if camera.scale >= 0.4 { candidates.append((w.id, .infinity)) }
+                if camera.scale >= 0.4 { candidates.append((w.id, .infinity, w.type)) }
             } else if camera.scale >= (wasLive ? 0.55 : 0.6) {
                 // By area on screen; ones already live, then the ones in front, win a tie.
-                candidates.append((w.id, shown.width * shown.height * (wasLive ? 1.15 : 1) + Double(z)))
+                candidates.append((w.id, shown.width * shown.height * (wasLive ? 1.15 : 1) + Double(z), w.type))
             }
         }
-        for c in candidates.sorted(by: { $0.rank > $1.rank }).prefix(maxLive) { out[c.id] = .live }
+        candidates.sort { $0.rank > $1.rank }
+        for (kind, limit) in [(CanvasWindow.Kind.pane, maxLive), (.browser, maxLiveBrowsers)] {
+            for c in candidates.filter({ $0.kind == kind }).prefix(limit) { out[c.id] = .live }
+        }
         return out
     }
 
@@ -176,7 +223,9 @@ enum CanvasLayout {
             return sorted.map { w in
                 if x > 0, x + w.frame.width > rowWidth { x = 0; y += rowHeight + gap; rowHeight = 0 }
                 defer { x += w.frame.width + gap; rowHeight = max(rowHeight, w.frame.height) }
-                return CanvasWindow(paneID: w.id, frame: CGRect(x: snap(origin.x) + x, y: snap(origin.y) + y, width: w.frame.width, height: w.frame.height))
+                var moved = w
+                moved.frame.origin = CGPoint(x: snap(origin.x) + x, y: snap(origin.y) + y)
+                return moved
             }
         }
         // The row length that lets everything be seen largest.
@@ -184,7 +233,7 @@ enum CanvasLayout {
         let widest = windows.map(\.frame.width).max() ?? 0
         let best = (1...max(min(windows.count, 12), 1)).map { rows(Double($0) * (widest + gap)) }.min { extent($0) < extent($1) } ?? windows
         let frames = Dictionary(best.map { ($0.id, $0.frame) }, uniquingKeysWith: { a, _ in a })
-        return windows.map { CanvasWindow(paneID: $0.paneID, frame: frames[$0.id] ?? $0.frame) }
+        return windows.map { w in var out = w; out.frame = frames[w.id] ?? w.frame; return out }
     }
 }
 

@@ -326,7 +326,11 @@ final class AssistantController: ObservableObject {
         watchMic(gen)
         prewarmVoices()
         speaker.prepare()
-        if floating {
+        if nav?.onCanvas == true {
+            // The canvas shows the conversation in its own Ask N.
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+        } else if floating {
             FloatingAssistant.shared.show()
         } else {
             panel?.show(.assistant)
@@ -380,6 +384,11 @@ final class AssistantController: ObservableObject {
             guard let self, self.hosts == 0 else { return }
             self.stopAll(reason: "hidden")
         }
+    }
+
+    /// The canvas went away: a conversation only it was showing ends with it.
+    func leftCanvas() {
+        if hosts == 0, orb.phase != .idle || mic != .closed { stopAll(reason: "left the canvas") }
     }
 
     /// Ends everything: answer, AI, listening and the microphone.

@@ -12,6 +12,8 @@ enum ProjectSwitcher {
         /// Where it opens; nil = it has no workspace yet.
         var workspaceID: UUID?
         var last: Date?
+        /// A canvas board rather than a project (only offered on the canvas).
+        var board = false
     }
 
     /// `activity`: when something last happened in each project. `left`: when you last left each workspace.
@@ -130,8 +132,15 @@ struct ProjectSwitcherView: View {
             // Ordered once: rows don't move under your finger while agents work. From the Agents or Office view the
             // project you left is a destination too.
             let here = nav.mode == .workspaces && !nav.settingsOpen && store.selectedWorkspace != nil ? store.focusedProjectID : nil
-            all = ProjectSwitcher.items(projects: store.state.projects, workspaces: store.state.workspaces, current: here,
+            let canvas = CanvasController.shared
+            all = ProjectSwitcher.items(projects: store.state.projects, workspaces: store.state.workspaces,
+                                        current: nav.onCanvas ? canvas.board.projectID : here,
                                         activity: ProjectSwitcher.activity(store: store, agents: agents), left: store.leftWorkspaceAt)
+            // On the canvas: its other boards too (all panes, and the ones you made).
+            if nav.onCanvas {
+                all += canvas.file.boards.filter { $0.projectID == nil && $0.id != canvas.board.id }
+                    .map { ProjectSwitcher.Item(id: $0.id, name: $0.name, workspaceName: "Canvas board", board: true) }
+            }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.76)) { shown = true }
         }
         .onChange(of: nav.switcherStep) { _, _ in move(1) }
@@ -140,7 +149,7 @@ struct ProjectSwitcherView: View {
     private func searchField(ghost: String?, name: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(Color.appAccent)
-            SwitcherField(text: Binding(get: { query }, set: { type($0) }), placeholder: "Go to project…",
+            SwitcherField(text: Binding(get: { query }, set: { type($0) }), placeholder: nav.onCanvas ? "Go to a project's canvas…" : "Go to project…",
                           completion: ghost == nil ? nil : name,
                           onMove: { move($0) }, onSubmit: { open(selected) }, onCancel: { nav.closeSwitcher() })
                 .frame(height: 24)
@@ -209,8 +218,11 @@ struct ProjectSwitcherView: View {
         guard items.indices.contains(index) else { return }
         let item = items[index]
         nav.closeSwitcher(cancelled: false)
-        // On the canvas: to its windows, if it has any there.
-        if nav.onCanvas, CanvasController.shared.fly(toProject: item.id) { return }
+        // On the canvas: to that project's canvas, or the board.
+        if nav.onCanvas {
+            if item.board { CanvasController.shared.switchBoard(item.id) } else { CanvasController.shared.showProject(item.id) }
+            return
+        }
         NSApp.keyWindow?.makeFirstResponder(nil)
         nav.switchMode(.workspaces)
         if let wid = item.workspaceID, let w = store.workspace(wid) {
@@ -241,7 +253,7 @@ private struct SwitcherRow: View {
         let waiting = panes.contains { $0.isRunning && $0.needsInput }
         let working = panes.contains { $0.isRunning && $0.activity == .working }
         HStack(spacing: 10) {
-            Image(systemName: on ? "folder.fill" : "folder")
+            Image(systemName: item.board ? "macwindow.on.rectangle" : on ? "folder.fill" : "folder")
                 .foregroundStyle(on ? Color.appAccent : Color.secondary)
                 .frame(width: 18)
             Text(name).lineLimit(1)

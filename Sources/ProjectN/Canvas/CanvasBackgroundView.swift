@@ -5,14 +5,6 @@ import UniformTypeIdentifiers
 
 /// Copies of the chosen backgrounds, in ~/.projectn/backgrounds.
 enum CanvasBackgroundFiles {
-    /// The one that comes with the app: Philips Galle after Pieter Bruegel, "The Alchemist", c. 1558 (National Gallery
-    /// of Art, CC0).
-    static let engraving: URL? = [
-        Bundle.main.resourceURL?.appendingPathComponent("Canvas/engraving.jpg"),
-        // `swift run` / tests: the checkout's copy.
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../Canvas/engraving.jpg").standardizedFileURL,
-    ].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
-
     static var dir: URL { AppHome.root.appendingPathComponent("backgrounds") }
 
     struct Unreadable: LocalizedError { var errorDescription: String? { "It isn't an image or video macOS can read." } }
@@ -135,10 +127,12 @@ final class CanvasBackgroundView: NSView {
         settings = b
         let t = AppTheme.current, accent = t.accent.usingColorSpace(.sRGB) ?? t.accent
         let base = (t.window ?? t.termBackground).usingColorSpace(.sRGB) ?? t.termBackground
-        gradient.colors = [base.blended(withFraction: 0.22, of: accent) ?? base, base, base.blended(withFraction: 0.3, of: .black) ?? base].map(\.cgColor)
+        // Blank is one flat colour.
+        let shades = b.kind == .theme ? [base.blended(withFraction: 0.22, of: accent) ?? base, base, base.blended(withFraction: 0.3, of: .black) ?? base] : [base, base, base]
+        gradient.colors = shades.map(\.cgColor)
         gradient.startPoint = CGPoint(x: 0, y: 1)
         gradient.endPoint = CGPoint(x: 1, y: 0)
-        dim.opacity = b.kind == .theme ? 0 : Float(b.dim)
+        dim.opacity = b.kind == .image || b.kind == .video ? Float(b.dim) : 0
         if pictureURL == nil { picture.contents = nil }
         if b.kind != .video || b.file != loadedFile { stopVideo() }
         loadedFile = b.file
@@ -150,7 +144,6 @@ final class CanvasBackgroundView: NSView {
 
     private var pictureURL: URL? {
         switch settings.kind {
-        case .engraving: return CanvasBackgroundFiles.engraving
         case .image: return settings.file.map { CanvasBackgroundFiles.dir.appendingPathComponent($0) }
         default: return nil
         }

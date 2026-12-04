@@ -82,19 +82,23 @@ Every Claude/Codex pane has a chat box under its terminal (hide it from the pane
 
 ## Canvas
 
-⌃⌘4 opens a board where any number of panes float as windows over a background. They're the same sessions as in your workspaces, not copies.
+⌃⌘4 opens a board where your panes float as windows. They're the same sessions as in your workspaces, not copies: **All panes** shows every one of them, and each project has a canvas of its own with just its panes. New panes appear by themselves and closed ones go.
 
 - **Move around**: scroll or drag the background; pinch or ⌘ + scroll to zoom (10–200 %). Double-click a window to go to it at full size, again to go back. ⌘0 fits everything, ⌘1…⌘8 go to a window, ⌘K to a project's windows.
-- **Windows**: drag by the header, resize from the edges. Click one to type in it; scrolling then goes to its terminal. **✕** takes it off the canvas and the pane keeps running; **⋮** → *Close Pane* ends it.
-- **Add panel** puts panes you already have on the canvas (or all the running ones); the icons beside it (or ⌘T / ⌘Y / ⌘I / ⌘U) open new ones, kept in the project's own workspace.
+- **⌘K** goes to a project's canvas (made the first time you go there), to All panes or to a board of your own. The workspaces follow, and the canvas follows them.
+- **Windows**: drag by the header, resize from the edges or the bottom-right corner. Click one to type in it; scrolling then goes to its terminal. **✕** takes it off the board and the pane keeps running; **⋮** → *Close Pane* ends it.
+- **Chat box**: every agent window has its own, with attachments, @-tags, model, effort, permissions, Auto and send. Drag the bar above it to make it taller or shorter; the bubble button in the header hides it (the one in the dock hides them all).
+- **Web pages and notes** (globe and note buttons in the dock) are windows too. At most 3 pages are live and 4 stay loaded; the others are a picture and reload when you come back.
+- **Several at once**: ⇧-click windows or ⇧-drag around them, then drag any of them to move all, *Tidy* them or take them off (⌫).
+- **Boards** of your own (breadcrumb or ⋯ → *New Board*) hold only what you put on them. **Add panel** puts a pane back on a board; the round logos beside it (or ⌘T / ⌘Y / ⌘I / ⌘U) open new ones, kept in the project's own workspace.
 - **Waiting for you**: a pane that asks something gets an amber border and a card that says what it wants to do, with *Approve once* and *Decline*.
+- **Inbox** shows live who needs you and who's working; click it for the activity monitor.
+- **Ask N**: ⌥⌘A (or *Talk*, or “Hey N”) runs the conversation right in the dock, with no panel or floating window.
 - **Areas** (left): save the view you're looking at and come back with a click.
 - **Top bar**: always visible, or hidden until you point at the top edge (⌘B). ⇧⌘B hides the docks.
-- **Background** (⋯): the engraving that comes with the app, theme colors, or your own image, GIF or video. Video pauses when the window is covered or in Low Power Mode, and (optionally) when ProjectN isn't active.
+- **Background** (⋯): blank by default; a theme gradient, or your own image, GIF or video. Video pauses when the window is covered or in Low Power Mode, and (optionally) when ProjectN isn't active.
 
 Memory: at most 6 terminals are live at a time, the ones you can read; the others are a picture of their text, or just a title. Seeing a pane never starts it, and panes shown only as a picture still go to sleep when idle.
-
-The background is *The Alchemist*, Philips Galle after Pieter Bruegel the Elder, c. 1558 (National Gallery of Art, CC0).
 
 ## Usage meters
 

@@ -3,6 +3,8 @@ import SwiftUI
 /// All Claude/Codex panes across workspaces. Panes waiting on the user are highlighted in yellow.
 struct ActivityView: View {
     @EnvironmentObject var store: Store
+    /// What a click on a row does; by default, goes to the pane in its workspace.
+    var open: ((Store.AgentEntry) -> Void)?
 
     private enum Group: Int, CaseIterable {
         case needsInput, working, idle, stopped
@@ -48,7 +50,7 @@ struct ActivityView: View {
                                 .foregroundStyle(g == .needsInput ? Color.yellow : .secondary)
                             ForEach(items) { e in
                                 AgentRow(entry: e)
-                                    .onTapGesture { store.reveal(pane: e.pane.id, in: e.workspace.id) }
+                                    .onTapGesture { if let open { open(e) } else { store.reveal(pane: e.pane.id, in: e.workspace.id) } }
                             }
                         }
                     }

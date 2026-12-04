@@ -166,6 +166,8 @@ final class BrowserTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     let id = UUID()
     let webView: WKWebView
     weak var owner: BrowserModel?
+    /// For a tab that belongs to no BrowserModel (a canvas window): where a window the page opens goes.
+    var openWindow: ((WKWebViewConfiguration) -> WKWebView?)?
     @Published var address: String
     @Published private(set) var title = ""
     @Published private(set) var isLoading = false
@@ -487,7 +489,7 @@ final class BrowserTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     nonisolated func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                              for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         MainActor.assumeIsolated {
-            guard let owner else { return nil }
+            guard let owner else { return openWindow?(configuration) }
             return owner.newTab(nil, select: true, configuration: configuration).webView
         }
     }

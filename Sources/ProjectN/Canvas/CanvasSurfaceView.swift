@@ -10,6 +10,16 @@ import SwiftUI
 /// GPU moves and stretches what's there); the real zoom is applied once, when it ends.
 final class CanvasSurfaceView: NSView {
     private final class Flipped: NSView { override var isFlipped: Bool { true } }
+    /// The rectangle you draw around windows to pick them.
+    private final class Marquee: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            AppTheme.current.accent.withAlphaComponent(0.14).setFill()
+            bounds.fill()
+            AppTheme.current.accent.setStroke()
+            NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
+        }
+    }
 
     let controller: CanvasController
     private let background = CanvasBackgroundView()
@@ -23,6 +33,8 @@ final class CanvasSurfaceView: NSView {
     private var commitWork: DispatchWorkItem?
     private var settled: DispatchWorkItem?
     private var zoomAnchor = CGPoint.zero
+    private let marquee = Marquee()
+    private var marqueeStart: CGPoint?
     private var published: CFTimeInterval = 0
 
     private var monitor: Any?
@@ -47,6 +59,8 @@ final class CanvasSurfaceView: NSView {
         stage.wantsLayer = true
         world.wantsLayer = true
         stage.addSubview(world)
+        marquee.isHidden = true
+        addSubview(marquee)
         controller.surface = self
     }
 
@@ -58,7 +72,7 @@ final class CanvasSurfaceView: NSView {
         super.viewDidMoveToWindow()
         guard window != nil else { return tearDown() }
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .smartMagnify, .otherMouseDragged, .keyDown]) { [weak self] e in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .smartMagnify, .otherMouseDragged, .keyDown, .leftMouseDown]) { [weak self] e in
             guard let self else { return e }
             return MainActor.assumeIsolated { self.intercept(e) } ? nil : e
         }
@@ -68,7 +82,7 @@ final class CanvasSurfaceView: NSView {
         // The Store announces changes before making them, and often many at once.
         storeChanges = controller.store?.objectWillChange
             .throttle(for: .milliseconds(80), scheduler: DispatchQueue.main, latest: true)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.controller.dropClosedPanes(); self?.sync() } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.controller.dropClosedPanes(); self?.controller.syncPanes(); self?.sync() } }
         applyBackground()
         readBranches()
     }
@@ -84,10 +98,29 @@ final class CanvasSurfaceView: NSView {
         link = nil
         flight = nil
         commitWork?.cancel()
-        windowViews.values.forEach { $0.show(.hidden, session: nil); $0.removeFromSuperview() }
+        dropViews()
+        if controller.surface === self { controller.surface = nil; controller.snapshots = [:] }
+    }
+
+    private func dropViews() {
+        windowViews.values.forEach { $0.flush(); $0.show(.hidden, session: nil); $0.updateChat(nil, workspaceID: nil); $0.removeFromSuperview() }
         windowViews = [:]
         details = [:]
-        if controller.surface === self { controller.surface = nil }
+    }
+
+    /// Anything typed that hasn't reached the board yet.
+    func flush() { windowViews.values.forEach { $0.flush() } }
+
+    /// Another board is on screen now.
+    func boardChanged() {
+        link?.invalidate()
+        link = nil
+        flight = nil
+        dropViews()
+        camera = controller.board.camera
+        controller.view.camera = camera
+        commit()
+        readBranches()
     }
 
     func applyBackground() { background.apply(controller.file.background) }
@@ -98,7 +131,11 @@ final class CanvasSurfaceView: NSView {
         stage.frame = bounds
         if controller.view.viewport != bounds.size {
             // Published: not while SwiftUI is laying out.
-            DispatchQueue.main.async { [weak self] in if let self { self.controller.view.viewport = self.bounds.size } }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.controller.view.viewport = self.bounds.size
+                if self.controller.needsFit { self.controller.fitAll() }
+            }
         }
         commit()
     }
@@ -231,11 +268,15 @@ final class CanvasSurfaceView: NSView {
     /// True when the board used the event.
     func intercept(_ e: NSEvent) -> Bool {
         guard let window, e.window === window, window.attachedSheet == nil else { return false }
-        if e.type == .keyDown { return newLine(e) }
+        if e.type == .keyDown { return selectionKey(e) || newLine(e) }
         guard let content = window.contentView, let hit = content.hitTest(content.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow),
               hit === self || hit.isDescendant(of: self) else { return false }
         let p = convert(e.locationInWindow, from: nil)
         switch e.type {
+        case .leftMouseDown:
+            // A click in a chat box makes its window the focused one; the chat box gets the click.
+            if !e.modifierFlags.contains(.shift), let w = windowViews.values.first(where: { $0.isChat(hit) }) { controller.focus(w.id, typing: false) }
+            return false
         case .magnify:
             zoom(by: 1 + e.magnification, around: p)
             return true
@@ -266,6 +307,14 @@ final class CanvasSurfaceView: NSView {
         }
     }
 
+    /// With windows picked and nothing being typed: ⌫ takes them off, esc lets them go.
+    private func selectionKey(_ e: NSEvent) -> Bool {
+        guard !controller.selection.isEmpty, window?.firstResponder === self else { return false }
+        if e.keyCode == 53 { controller.select([]); return true }
+        if e.keyCode == 51 || e.keyCode == 117 { controller.removeCurrent(); return true }
+        return false
+    }
+
     /// ⇧⏎ in an agent's terminal: a new line (see SpaceView, which does it for the space on screen).
     private func newLine(_ e: NSEvent) -> Bool {
         guard e.keyCode == 36 || e.keyCode == 76, e.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift,
@@ -284,21 +333,43 @@ final class CanvasSurfaceView: NSView {
     override func mouseDown(with event: NSEvent) {
         controller.focus(nil)
         window?.makeFirstResponder(self)
+        if event.modifierFlags.contains(.shift) {
+            marqueeStart = convert(event.locationInWindow, from: nil)
+            return
+        }
+        controller.select([])
         if event.clickCount == 2 { controller.fitAll() }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let a = marqueeStart {
+            let b = convert(event.locationInWindow, from: nil)
+            marquee.frame = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            marquee.isHidden = false
+            marquee.needsDisplay = true
+            let p = camera.boardPoint(marquee.frame.origin)
+            let r = CGRect(x: p.x, y: p.y, width: marquee.frame.width / camera.scale, height: marquee.frame.height / camera.scale)
+            let inside = Set(controller.windows.filter { $0.frame.intersects(r) }.map(\.id))
+            if inside != controller.selection { controller.select(inside) }
+            return
+        }
         NSCursor.closedHand.set()
         pan(CGSize(width: event.deltaX, height: event.deltaY))
     }
 
-    override func mouseUp(with event: NSEvent) { NSCursor.arrow.set() }
+    override func mouseUp(with event: NSEvent) {
+        marqueeStart = nil
+        marquee.isHidden = true
+        NSCursor.arrow.set()
+    }
+
+    /// The other selected windows follow the one being dragged (nil: back, before they're really moved).
+    func nudgeSelection(_ d: CGSize?) {
+        for id in controller.selection { if let v = windowViews[id] { if let d { v.nudge(d) } else { v.settleNudge() } } }
+    }
 
     func typeInto(_ id: UUID) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let v = self.windowViews[id], v.isLive, let t = v.session?.view else { return }
-            self.window?.makeFirstResponder(t)
-        }
+        DispatchQueue.main.async { [weak self] in self?.windowViews[id]?.takeKeyboard() }
     }
 
     // MARK: Windows
@@ -316,7 +387,7 @@ final class CanvasSurfaceView: NSView {
         }
         if windows.contains(where: { windowViews[$0.id] == nil }) { readBranches() }
         for w in windows where windowViews[w.id] == nil {
-            let v = CanvasWindowView(id: w.id, surface: self)
+            let v = CanvasWindowView(id: w.id, kind: w.type, surface: self)
             windowViews[w.id] = v
             world.addSubview(v)
         }
@@ -344,18 +415,48 @@ final class CanvasSurfaceView: NSView {
             applyBackground()
         }
         let backing = Double(window?.backingScaleFactor ?? 1)
-        let located = Dictionary(store.state.workspaces.flatMap { w in w.spaces.flatMap { $0.panes.map { ($0.id, $0) } } }, uniquingKeysWith: { a, _ in a })
+        let located = Dictionary(store.state.workspaces.flatMap { w in w.spaces.flatMap { $0.panes.map { ($0.id, (w.id, $0)) } } }, uniquingKeysWith: { a, _ in a })
         for w in windows {
-            guard let v = windowViews[w.id], let pane = located[w.id] else { continue }
-            v.place(w.frame, scale: applied.scale, backing: backing)
-            v.info = info(pane, store: store)
-            v.show(details[w.id] ?? .hidden, session: store.runtimes[w.id])
+            guard let v = windowViews[w.id] else { continue }
+            let found = w.type == .pane ? located[w.id] : nil
+            if w.type == .pane, found == nil { continue }
+            let chat = found.map { controller.chatShown && w.chatHidden != true && $0.1.tool != .terminal } == true
+            v.place(w.frame, scale: applied.scale, backing: backing,
+                    chat: chat ? CanvasLayout.chat(w.chat, available: w.frame.height - CanvasWindowView.headerHeight - 2 * CanvasWindowView.margin) : 0)
+            var i = found.map { info($0.1, store: store, chat: chat) } ?? info(w)
+            i.selected = controller.selection.contains(w.id)
+            v.info = i
+            v.show(details[w.id] ?? .hidden, session: w.type == .pane ? store.runtimes[w.id] : nil)
+            v.updateChat(found?.1, workspaceID: found?.0)
         }
         let live = Set(details.filter { $0.value == .live }.keys)
-        if live != controller.liveIDs { DispatchQueue.main.async { [controller, weak self] in if self?.window != nil { controller.setLive(live) } } }
+        if live != controller.liveIDs {
+            DispatchQueue.main.async { [controller, weak self] in
+                guard self?.window != nil else { return }
+                controller.setLive(live)
+                controller.trimBrowsers(live: live)
+            }
+        }
     }
 
-    private func info(_ p: Pane, store: Store) -> CanvasWindowView.Info {
+    /// A web page's or note's header.
+    private func info(_ w: CanvasWindow) -> CanvasWindowView.Info {
+        var i = CanvasWindowView.Info(kind: w.type)
+        i.focused = controller.focusedID == w.id
+        if w.type == .note {
+            let first = (w.text ?? "").split(separator: "\n").first.map { String($0.prefix(80)) }
+            i.title = first?.trimmingCharacters(in: .whitespaces) ?? "Note"
+            i.project = "Note"
+        } else {
+            let tab = controller.browsers[w.id]
+            let address = tab.map(\.savedURL).flatMap { $0.isEmpty ? nil : $0 } ?? w.text ?? ""
+            i.title = tab.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? URL(string: address)?.host ?? "Web page"
+            i.project = address.isEmpty ? "No page yet" : address
+        }
+        return i
+    }
+
+    private func info(_ p: Pane, store: Store, chat: Bool) -> CanvasWindowView.Info {
         let project = store.project(p.projectID), session = store.runtimes[p.id]
         var status = CanvasWindowView.Status.asleep, question: String?
         if let session {
@@ -366,8 +467,14 @@ final class CanvasSurfaceView: NSView {
             default: status = .idle
             }
         } else if store.hasPendingLaunch(p.id) { status = .starting }
-        return .init(title: store.paneTitle(p), project: project?.name ?? "?", branch: controller.branch(of: p), question: question, status: status,
-                     tool: p.tool, focused: controller.focusedID == p.id)
+        var info = CanvasWindowView.Info(title: store.paneTitle(p), project: project?.name ?? "?", branch: controller.branch(of: p), question: question,
+                                         status: status, tool: p.tool, focused: controller.focusedID == p.id)
+        if chat {
+            let o = LaunchCatalog.summary(LaunchCatalog.explicit(p.launchOptions, tool: p.tool, settings: store.settings), tool: p.tool, settings: store.settings)
+            info.placeholder = "Message \(p.tool.label)… (@ to tag)"
+            info.options = (p.tool == .cursor ? [o.model, o.permission] : [o.model, o.effort, o.permission]).joined(separator: "   ·   ")
+        }
+        return info
     }
 
     private func tick() {

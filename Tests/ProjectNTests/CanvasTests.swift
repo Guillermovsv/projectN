@@ -9,7 +9,7 @@ struct CanvasTests {
     private let viewport = CGSize(width: 1400, height: 900)
 
     private func window(_ x: Double, _ y: Double, w: Double = 760, h: Double = 520) -> CanvasWindow {
-        CanvasWindow(paneID: UUID(), frame: CGRect(x: x, y: y, width: w, height: h))
+        CanvasWindow(id: UUID(), frame: CGRect(x: x, y: y, width: w, height: h))
     }
 
     private func details(_ ws: [CanvasWindow], scale: Double = 1, focused: UUID? = nil, running: Set<UUID>? = nil,
@@ -139,5 +139,81 @@ struct CanvasTests {
         #expect(GitBranch.of(dir.path) == nil)
         try Data("ref: refs/heads/feat/checkout\n".utf8).write(to: dir.appendingPathComponent(".git/HEAD"))
         #expect(GitBranch.of(dir.path) == "feat/checkout")
+    }
+
+    @Test func startsBlankAlsoForAnOlderFile() throws {
+        #expect(CanvasBackground().kind == .blank)
+        // A canvas.json from when the app came with a picture, and boards didn't fill themselves.
+        let old = #"{"background":{"kind":"engraving","dim":0.4,"pauseInBackground":true},"boards":[{"id":"9D350A87-86DB-4719-8C5A-7FBB2BC3BE89","name":"Canvas","camera":{"x":0,"y":0,"scale":1},"areas":[],"windows":[{"paneID":"DFE8C8F2-3561-40D1-928C-4EA04F8F2035","frame":[[800,-120],[760,520]]}]}]}"#
+        let f = try JSONDecoder().decode(CanvasFile.self, from: Data(old.utf8))
+        #expect(f.background.kind == .blank)
+        #expect(f.boards[0].all == true && f.boards[0].windows.map(\.type) == [.pane])
+        #expect(f.boards[0].windows[0].frame == CGRect(x: 800, y: -120, width: 760, height: 520))
+    }
+
+    @Test func pagesHaveTheirOwnLimitAndNotesNeedNone() {
+        var many = (0..<24).map { window(Double($0 % 6) * 380, Double($0 / 6) * 260, w: 360, h: 240) }
+        for i in 0..<8 { many[i].kind = .browser }
+        for i in 8..<16 { many[i].kind = .note }
+        let d = details(many, scale: 0.65, running: Set(many.map(\.id)))
+        func live(_ k: CanvasWindow.Kind) -> Int { many.filter { $0.type == k && d[$0.id] == .live }.count }
+        #expect(live(.browser) == CanvasLayout.maxLiveBrowsers)
+        #expect(live(.pane) == CanvasLayout.maxLive)
+        #expect(live(.note) == 8)
+    }
+
+    @Test func theChatBoxAlwaysLeavesRoomForTheTerminal() {
+        #expect(CanvasLayout.chat(nil, available: 580) == CanvasLayout.chatHeight)
+        #expect(CanvasLayout.chat(900, available: 580) == 580 - CanvasLayout.minBodyHeight)
+        #expect(CanvasLayout.chat(10, available: 580) == CanvasLayout.minChatHeight)
+        #expect(CanvasLayout.chat(nil, available: 150) == CanvasLayout.minChatHeight)
+    }
+
+    @Test func theCanvasShowsTheSamePanesAsTheWorkspaces() throws {
+        let store = Store()
+        defer { store.terminateAll() }
+        func project(_ name: String) throws -> (Project, Workspace) {
+            let dir = TestHome.projects.appendingPathComponent("\(name)-\(UUID())")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let p = store.addProject(url: dir)
+            return (p, store.createWorkspace(name: name, projectIDs: [p.id]))
+        }
+        let (a, wa) = try project("alpha"), (b, wb) = try project("beta")
+        let one = try #require(store.addPane(tool: .terminal, in: wa.id, space: wa.spaces[0].id))
+        let two = try #require(store.addPane(tool: .terminal, in: wb.id, space: wb.spaces[0].id))
+        let canvas = CanvasController(url: TestHome.url.appendingPathComponent("canvas-\(UUID()).json"))
+        canvas.adopt(store)
+        canvas.syncPanes()
+        let mine = { Set(canvas.windows.map(\.id)).intersection([one.id, two.id]) }
+        #expect(mine() == [one.id, two.id])
+        // A new pane appears; one you took off stays off until you add it again.
+        let three = try #require(store.addPane(tool: .terminal, in: wa.id, space: wa.spaces[0].id))
+        canvas.syncPanes()
+        #expect(canvas.window(three.id) != nil)
+        canvas.remove(one.id)
+        canvas.syncPanes()
+        #expect(canvas.window(one.id) == nil && store.pane(one.id, in: wa.id) != nil)
+        canvas.add([one.id], show: false)
+        #expect(canvas.window(one.id) != nil && canvas.board.hidden?.isEmpty != false)
+        // A project's own canvas has only its panes.
+        canvas.showProject(b.id)
+        #expect(canvas.windows.map(\.id) == [two.id] && canvas.board.projectID == b.id)
+        canvas.showProject(a.id)
+        #expect(Set(canvas.windows.map(\.id)) == [one.id, three.id])
+        let boards = canvas.file.boards.count
+        canvas.showProject(b.id)
+        #expect(canvas.file.boards.count == boards)
+        // A board of your own holds only what you put there.
+        canvas.newBoard()
+        canvas.syncPanes()
+        #expect(canvas.windows.isEmpty)
+        let note = canvas.addNote()
+        canvas.setText("buy milk", of: note)
+        canvas.saveNow()
+        // A closed pane leaves every board.
+        store.closePane(two.id, in: wb.id)
+        canvas.dropClosedPanes()
+        #expect(!canvas.file.boards.contains { $0.windows.contains { $0.id == two.id } })
+        #expect(canvas.window(note)?.text == "buy milk")
     }
 }

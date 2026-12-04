@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import WebKit
 
 /// The camera as the zoom control and minimap see it (apart, so a pinch doesn't redraw every bar).
 @MainActor final class CanvasCameraState: ObservableObject {
@@ -16,9 +17,20 @@ final class CanvasController: ObservableObject {
 
     @Published private(set) var file: CanvasFile { didSet { if file != oldValue { scheduleSave() } } }
     @Published private(set) var focusedID: UUID?
+    /// Windows picked together (⇧-click, or ⇧-drag around them): they move, tidy and leave as one.
+    @Published private(set) var selection: Set<UUID> = []
     /// Panes whose terminal is live right now.
     @Published private(set) var liveIDs: Set<UUID> = []
     @Published var renaming: UUID?
+    @Published var renamingBoard: UUID?
+    /// Web pages on the board, kept while they're loaded; the oldest ones are let go.
+    private(set) var browsers: [UUID: BrowserTab] = [:]
+    private var browserOrder: [UUID] = []
+    /// What a web page looked like when it was last live.
+    var snapshots: [UUID: CGImage] = [:]
+    private var quitting: NSObjectProtocol?
+    /// The workspace space that was selected when you left the canvas.
+    private var spaceAtLeaving: UUID??
     /// Project folder → the branch it's on.
     @Published var branches: [String: String] = [:]
     @Published var barPinned = UserDefaults.standard.object(forKey: "canvasBarPinned") as? Bool ?? true {
@@ -40,12 +52,20 @@ final class CanvasController: ObservableObject {
     init(url: URL = AppHome.root.appendingPathComponent("canvas.json")) {
         self.url = url
         file = AppHome.load(CanvasFile.self, from: url) ?? CanvasFile()
-        view.camera = file.boards[0].camera
+        view.camera = board.camera
+        quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.surface?.flush(); self?.saveNow() }
+        }
     }
 
-    var board: CanvasBoard { file.boards[0] }
+    private var boardIndex: Int { file.boards.firstIndex { $0.id == file.current } ?? 0 }
+    var board: CanvasBoard { file.boards[boardIndex] }
     var windows: [CanvasWindow] { board.windows }
-    private func edit(_ change: (inout CanvasBoard) -> Void) { change(&file.boards[0]); surface?.sync() }
+    func window(_ id: UUID) -> CanvasWindow? { windows.first { $0.id == id } }
+    private func edit(_ change: (inout CanvasBoard) -> Void) { change(&file.boards[boardIndex]); surface?.sync() }
+    private func update(_ id: UUID, _ change: (inout CanvasWindow) -> Void) {
+        edit { b in if let i = b.windows.firstIndex(where: { $0.id == id }) { change(&b.windows[i]) } }
+    }
 
     private func scheduleSave() {
         saveWork?.cancel()
@@ -68,15 +88,79 @@ final class CanvasController: ObservableObject {
         self.store = store
         store.canvasPaneIDs = liveIDs
         dropClosedPanes()
+        // You moved somewhere else in the workspaces since you were last here: the canvas follows.
+        if let before = spaceAtLeaving, before != store.state.ui.selectedSpaceID, let space = store.selectedSpace {
+            if board.projectID != nil, let p = store.focusedProjectID, p != board.projectID {
+                showProject(p)
+            } else {
+                syncPanes()
+                let mine = windows.filter { w in space.panes.contains { $0.id == w.id } }
+                if let r = CanvasLayout.bounds(mine), !mine.contains(where: { visible.intersects($0.frame) }) {
+                    go(.showing(r, in: view.viewport, insets: insets))
+                }
+            }
+        }
+        spaceAtLeaving = nil
+        syncPanes()
     }
 
     /// `stillCanvas`: Settings covers the board, but it's still the chosen view.
-    func left(stillCanvas: Bool) {
+    func left(stillCanvas: Bool, toWorkspaces: Bool = false) {
+        surface?.flush()
         focus(nil)
+        selection = []
         liveIDs = []
         cameBackFrom = nil
         store?.canvasPaneIDs = stillCanvas ? [] : nil
+        if !stillCanvas, let store {
+            // The workspaces open on the project the canvas was showing.
+            if toWorkspaces, let p = board.projectID, store.focusedProjectID != p,
+               let home = home(of: p) { store.selectWorkspace(home.id) }
+            spaceAtLeaving = .some(store.state.ui.selectedSpaceID)
+        }
         saveNow()
+    }
+
+    private func home(of projectID: UUID) -> Workspace? {
+        store?.state.workspaces.filter { !$0.agentHost && $0.projectIDs.contains(projectID) }
+            .max { ($0.lastOpened ?? .distantPast) < ($1.lastOpened ?? .distantPast) }
+    }
+
+    /// A board that fills itself gets every pane it's missing, and the whole of it is laid out when it starts empty.
+    func syncPanes() {
+        guard let store, board.mirrors else { return }
+        let only = board.projectID, off = Set(board.hidden ?? []), here = Set(windows.map(\.id))
+        let missing = store.state.workspaces.filter { !$0.agentHost }.flatMap { $0.spaces.flatMap(\.panes) }
+            .filter { (only == nil || $0.projectID == only) && !here.contains($0.id) && !off.contains($0.id) }
+        guard !missing.isEmpty else { return }
+        // Starting out, or mostly new: lay the whole board out.
+        let fresh = missing.count > here.count
+        let projectOf = Dictionary(store.state.workspaces.flatMap { $0.spaces.flatMap(\.panes) }.map { ($0.id, $0.projectID) }, uniquingKeysWith: { a, _ in a })
+        edit { b in
+            for p in missing {
+                // Next to its project's other windows.
+                let near = CanvasLayout.bounds(b.windows.filter { projectOf[$0.id] == p.projectID })
+                    ?? CanvasLayout.bounds(b.windows).map { CGRect(x: $0.maxX + CanvasLayout.defaultSize.width, y: $0.minY, width: 0, height: CanvasLayout.defaultSize.height) }
+                let center = near.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: visible.midX, y: visible.midY)
+                b.windows.append(CanvasWindow(id: p.id, frame: CanvasLayout.freeSpot(CanvasLayout.defaultSize, near: center, avoiding: b.windows.map(\.frame))))
+            }
+            if fresh { b.windows = CanvasLayout.tidy(b.windows) { projectOf[$0] } }
+        }
+        if fresh { fitAll() }
+    }
+
+    /// The canvas of one project: made the first time you go to it, with all its panes on it.
+    func showProject(_ id: UUID) {
+        guard let store, let project = store.project(id) else { return }
+        if let b = file.boards.first(where: { $0.projectID == id }) {
+            switchBoard(b.id)
+        } else {
+            var b = CanvasBoard()
+            b.name = project.name
+            b.projectID = id
+            file.boards.append(b)
+            switchBoard(b.id)
+        }
     }
 
     func setLive(_ ids: Set<UUID>) {
@@ -85,15 +169,18 @@ final class CanvasController: ObservableObject {
         store?.canvasPaneIDs = ids
     }
 
-    func cameraSettled(_ c: CanvasCamera) { if board.camera != c { file.boards[0].camera = c } }
+    func cameraSettled(_ c: CanvasCamera) { if board.camera != c { file.boards[boardIndex].camera = c } }
 
-    /// Panes closed anywhere leave the board.
+    /// Panes closed anywhere leave every board.
     func dropClosedPanes() {
         guard let store else { return }
         let all = Set(store.state.workspaces.flatMap { $0.spaces.flatMap { $0.panes.map(\.id) } })
-        guard windows.contains(where: { !all.contains($0.id) }) else { return }
-        if let f = focusedID, !all.contains(f) { focus(nil) }
-        edit { $0.windows.removeAll { !all.contains($0.id) } }
+        func gone(_ w: CanvasWindow) -> Bool { w.type == .pane && !all.contains(w.id) }
+        guard file.boards.contains(where: { $0.windows.contains(where: gone) }) else { return }
+        if let f = focusedID, let w = window(f), gone(w) { focus(nil) }
+        selection.formIntersection(windows.filter { !gone($0) }.map(\.id))
+        for i in file.boards.indices { file.boards[i].windows.removeAll(where: gone) }
+        surface?.sync()
     }
 
     // MARK: Panes
@@ -106,7 +193,7 @@ final class CanvasController: ObservableObject {
 
     /// Focusing a window also wakes its pane: the only way the board ever starts one.
     func focus(_ id: UUID?, typing: Bool = true) {
-        guard let id, let (w, pane) = locate(id) else {
+        guard let id, let target = window(id), target.type != .pane || locate(id) != nil else {
             guard let old = focusedID else { return }
             focusedID = nil
             // Another view may have taken over already.
@@ -114,11 +201,14 @@ final class CanvasController: ObservableObject {
             surface?.sync()
             return
         }
-        store?.ensureStarted(id, in: w.id)
-        if focusedID != id {
-            focusedID = id
-            store?.focusOverride = (id, pane.projectID)
+        if let (w, pane) = locate(id) {
+            store?.ensureStarted(id, in: w.id)
+            if focusedID != id { store?.focusOverride = (id, pane.projectID) }
+        } else if let old = focusedID, store?.focusOverride?.paneID == old {
+            store?.focusOverride = nil
         }
+        if focusedID != id { focusedID = id }
+        if !selection.isEmpty, !selection.contains(id) { selection = [] }
         edit { b in
             if let i = b.windows.firstIndex(where: { $0.id == id }), i != b.windows.count - 1 { b.windows.append(b.windows.remove(at: i)) }
         }
@@ -126,26 +216,127 @@ final class CanvasController: ObservableObject {
     }
 
     func move(_ id: UUID, to frame: CGRect) {
-        edit { b in if let i = b.windows.firstIndex(where: { $0.id == id }) { b.windows[i].frame = CanvasLayout.snap(frame) } }
+        update(id) { $0.frame = CanvasLayout.snap(frame) }
+    }
+
+    /// Every selected window, by the same amount.
+    func moveSelection(by d: CGSize) {
+        edit { b in
+            for i in b.windows.indices where selection.contains(b.windows[i].id) {
+                b.windows[i].frame = CanvasLayout.snap(b.windows[i].frame.offsetBy(dx: d.width, dy: d.height))
+            }
+        }
     }
 
     func add(_ ids: [UUID], show: Bool = true) {
+        edit { b in b.hidden?.removeAll { ids.contains($0) } }
         let new = ids.filter { id in !windows.contains { $0.id == id } }
-        edit { b in
-            for id in new {
-                let center = CGPoint(x: visible.midX, y: visible.midY)
-                b.windows.append(CanvasWindow(paneID: id, frame: CanvasLayout.freeSpot(CanvasLayout.defaultSize, near: center, avoiding: b.windows.map(\.frame))))
-            }
-        }
+        new.forEach { place(CanvasWindow(id: $0, frame: CGRect(origin: .zero, size: CanvasLayout.defaultSize))) }
         guard show else { return }
         if ids.count == 1 { focus(ids[0]); reveal(ids[0]) } else { fitAll() }
+    }
+
+    /// In the free place nearest the middle of the view.
+    private func place(_ window: CanvasWindow) {
+        edit { b in
+            var w = window
+            w.frame = CanvasLayout.freeSpot(w.frame.size, near: CGPoint(x: visible.midX, y: visible.midY), avoiding: b.windows.map(\.frame))
+            b.windows.append(w)
+        }
+    }
+
+    // MARK: Web pages and notes
+
+    @discardableResult
+    func addBrowser(_ address: String = "") -> UUID {
+        let id = UUID()
+        place(CanvasWindow(id: id, frame: CGRect(origin: .zero, size: CanvasLayout.browserSize), kind: .browser, text: address))
+        focus(id)
+        reveal(id)
+        return id
+    }
+
+    @discardableResult
+    func addNote(_ text: String = "") -> UUID {
+        let id = UUID()
+        place(CanvasWindow(id: id, frame: CGRect(origin: .zero, size: CanvasLayout.noteSize), kind: .note, text: text))
+        focus(id)
+        reveal(id)
+        return id
+    }
+
+    func setText(_ text: String, of id: UUID) {
+        // Also for a board that isn't the one on screen any more.
+        for i in file.boards.indices {
+            if let j = file.boards[i].windows.firstIndex(where: { $0.id == id }), file.boards[i].windows[j].text != text { file.boards[i].windows[j].text = text }
+        }
+    }
+
+    /// The page of a browser window, loaded when first asked for.
+    func browser(_ id: UUID) -> BrowserTab {
+        browserOrder.removeAll { $0 == id }
+        browserOrder.append(id)
+        if let b = browsers[id] { return b }
+        let tab = BrowserTab(address: window(id)?.text ?? "")
+        tab.openWindow = { [weak self] configuration in self?.openPage(configuration) }
+        browsers[id] = tab
+        return tab
+    }
+
+    /// A window a page asked to open, as a board window of its own. WebKit loads it.
+    private func openPage(_ configuration: WKWebViewConfiguration) -> WKWebView? {
+        let id = UUID()
+        let tab = BrowserTab(configuration: configuration)
+        tab.openWindow = { [weak self] c in self?.openPage(c) }
+        browsers[id] = tab
+        browserOrder.append(id)
+        place(CanvasWindow(id: id, frame: CGRect(origin: .zero, size: CanvasLayout.browserSize), kind: .browser, text: ""))
+        focus(id, typing: false)
+        reveal(id)
+        return tab.webView
+    }
+
+    /// Keeps only so many pages loaded: the one used longest ago goes, its address and picture stay.
+    func trimBrowsers(live: Set<UUID>) {
+        var extra = browsers.count - CanvasLayout.maxLoadedBrowsers
+        for id in browserOrder where extra > 0 && !live.contains(id) && id != focusedID {
+            unload(id)
+            extra -= 1
+        }
+    }
+
+    private func unload(_ id: UUID) {
+        guard let tab = browsers.removeValue(forKey: id) else { return }
+        browserOrder.removeAll { $0 == id }
+        if !tab.savedURL.isEmpty { setText(tab.savedURL, of: id) }
+        tab.tearDown()
+    }
+
+    // MARK: Selection
+
+    func toggleSelected(_ id: UUID) {
+        if selection.isEmpty, let f = focusedID, f != id { selection = [f] }
+        focus(nil)
+        if selection.remove(id) == nil { selection.insert(id) }
+        surface?.sync()
+    }
+
+    func select(_ ids: Set<UUID>) {
+        if !ids.isEmpty { focus(nil) }
+        selection = ids
+        surface?.sync()
+    }
+
+    /// Off the board: the selected windows, or else the focused one.
+    func removeCurrent() {
+        if !selection.isEmpty { removeAll(Array(selection)) } else if let f = focusedID { remove(f) }
     }
 
     func branch(of pane: Pane) -> String? { branches[pane.directory ?? store?.project(pane.projectID)?.path ?? ""] }
 
     private var visible: CGRect { view.camera.visible(view.viewport) }
 
-    /// Every running pane that isn't on the board yet.
+    /// Every running pane that isn't on this board yet.
     var runningElsewhere: [UUID] {
         guard let store else { return [] }
         return store.state.workspaces.flatMap { $0.spaces.flatMap(\.panes) }.map(\.id)
@@ -153,7 +344,7 @@ final class CanvasController: ObservableObject {
     }
 
     var currentProjectID: UUID? {
-        focusedID.flatMap { locate($0)?.pane.projectID } ?? store?.focusedProjectID ?? store?.state.projects.first?.id
+        focusedID.flatMap { locate($0)?.pane.projectID } ?? board.projectID ?? store?.focusedProjectID ?? store?.state.projects.first?.id
     }
 
     /// A new pane, kept in the project's own workspace (in a space with room).
@@ -171,23 +362,37 @@ final class CanvasController: ObservableObject {
         if let space, let pane = store.addPane(tool: tool, projectID: pid, in: home.id, space: space.id) { add([pane.id]) }
     }
 
-    /// Off the board; the pane keeps running.
-    func remove(_ id: UUID) {
-        if focusedID == id { focus(nil) }
-        edit { $0.windows.removeAll { $0.id == id } }
+    /// Off the board; a pane keeps running. A note or page is gone, so a note with something in it asks first.
+    func remove(_ id: UUID) { removeAll([id]) }
+
+    func removeAll(_ ids: [UUID]) {
+        surface?.flush()
+        let written = ids.compactMap(window).filter { $0.type == .note && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !written.isEmpty, !confirm(written.count == 1 ? "Delete this note?" : "Delete these \(written.count) notes?",
+                                      "What's written in \(written.count == 1 ? "it" : "them") is lost.", "Delete") { return }
+        if let f = focusedID, ids.contains(f) { focus(nil) }
+        selection.subtract(ids)
+        ids.forEach { unload($0); snapshots[$0] = nil }
+        edit { b in
+            if b.mirrors { b.hidden = (b.hidden ?? []) + b.windows.filter { ids.contains($0.id) && $0.type == .pane }.map(\.id) }
+            b.windows.removeAll { ids.contains($0.id) }
+        }
+    }
+
+    private func confirm(_ title: String, _ text: String, _ action: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Ends the pane.
     func closePane(_ id: UUID) {
         guard let store, let (w, pane) = locate(id) else { return }
-        if store.runtimes[id]?.isMidTurnNow == true {
-            let alert = NSAlert()
-            alert.messageText = "Close \(store.paneTitle(pane))?"
-            alert.informativeText = "It's still working. Closing the pane stops it. To only take it off the canvas, use ✕ instead."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Close Pane").hasDestructiveAction = true
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
+        if store.runtimes[id]?.isMidTurnNow == true,
+           !confirm("Close \(store.paneTitle(pane))?", "It's still working. Closing the pane stops it. To only take it off the canvas, use ✕ instead.", "Close Pane") { return }
         remove(id)
         store.closePane(id, in: w.id)
     }
@@ -197,9 +402,25 @@ final class CanvasController: ObservableObject {
         if store?.runtimes[id]?.answerPendingPrompt(approve: approve) != true { focus(id); fly(to: id) }
     }
 
+    /// All windows, or just the selected ones.
     func tidy() {
-        edit { $0.windows = CanvasLayout.tidy($0.windows) { locate($0)?.pane.projectID } }
-        fitAll()
+        let picked = selection.count > 1 ? selection : Set(windows.map(\.id))
+        edit { b in
+            let tidied = CanvasLayout.tidy(b.windows.filter { picked.contains($0.id) }) { locate($0)?.pane.projectID }
+            let frames = Dictionary(tidied.map { ($0.id, $0.frame) }, uniquingKeysWith: { a, _ in a })
+            for i in b.windows.indices { if let f = frames[b.windows[i].id] { b.windows[i].frame = f } }
+        }
+        if picked.count == windows.count { fitAll() }
+    }
+
+    // MARK: Chat boxes
+
+    func toggleChat(_ id: UUID) { update(id) { $0.chatHidden = $0.chatHidden == true ? nil : true } }
+    func setChatHeight(_ h: Double, of id: UUID) { update(id) { $0.chat = CanvasLayout.snap(h) } }
+
+    /// This window has a chat box under its terminal (agents only).
+    func hasChat(_ w: CanvasWindow) -> Bool {
+        chatShown && w.type == .pane && w.chatHidden != true && locate(w.id).map { $0.pane.tool != .terminal } == true
     }
 
     // MARK: Camera
@@ -208,16 +429,17 @@ final class CanvasController: ObservableObject {
         var i = CanvasInsets()
         if !docksShown { i.left = 24; i.bottom = 24 }
         if !barPinned { i.top = 24 }
-        if chatVisible { i.bottom += 150 }
         return i
     }
 
-    /// The chat box shows for a focused agent.
-    var chatVisible: Bool { docksShown && chatShown && focusedID.flatMap { locate($0)?.pane.tool }.map { $0 != .terminal } == true }
-
     func go(_ c: CanvasCamera) { surface?.fly(to: c) }
 
+    /// Asked to fit before the view had a size.
+    var needsFit = false
+
     func fitAll() {
+        needsFit = view.viewport.width == 0
+        if needsFit { return }
         guard let r = CanvasLayout.bounds(windows) else { return go(CanvasCamera()) }
         go(.showing(r, in: view.viewport, insets: insets))
     }
@@ -248,16 +470,10 @@ final class CanvasController: ObservableObject {
 
     /// Adds the pane if needed and goes to it.
     func show(_ id: UUID) {
+        // Another project's pane isn't put on this project's canvas.
+        if window(id) == nil, let p = board.projectID, locate(id)?.pane.projectID != p,
+           let all = file.boards.first(where: { $0.all == true }) { switchBoard(all.id) }
         if windows.contains(where: { $0.id == id }) { focus(id); fly(to: id) } else { add([id]) }
-    }
-
-    /// False when the project has no windows here.
-    @discardableResult
-    func fly(toProject pid: UUID) -> Bool {
-        let mine = windows.filter { locate($0.id)?.pane.projectID == pid }
-        guard let r = CanvasLayout.bounds(mine) else { return false }
-        if mine.count == 1 { focus(mine[0].id); fly(to: mine[0].id) } else { go(.showing(r, in: view.viewport, insets: insets)) }
-        return true
     }
 
     /// ⌘1…⌘8, counted left to right, top to bottom.
@@ -281,6 +497,45 @@ final class CanvasController: ObservableObject {
     }
 
     func deleteArea(_ id: UUID) { edit { $0.areas.removeAll { $0.id == id } } }
+
+    // MARK: Boards
+
+    func switchBoard(_ id: UUID) {
+        guard id != board.id, file.boards.contains(where: { $0.id == id }) else { return }
+        surface?.flush()
+        focus(nil)
+        selection = []
+        cameBackFrom = nil
+        let camera = view.camera
+        edit { $0.camera = camera }
+        file.current = id
+        surface?.boardChanged()
+        syncPanes()
+    }
+
+    func newBoard() {
+        var n = file.boards.count + 1
+        while file.boards.contains(where: { $0.name == "Canvas \(n)" }) { n += 1 }
+        var b = CanvasBoard()
+        b.name = "Canvas \(n)"
+        // A board of your own starts empty.
+        file.boards.append(b)
+        switchBoard(b.id)
+    }
+
+    func renameBoard(_ id: UUID, to name: String) {
+        if !name.isEmpty, let i = file.boards.firstIndex(where: { $0.id == id }) { file.boards[i].name = name }
+    }
+
+    /// The panes on it keep running; its notes and pages go with it. There's always one board.
+    func deleteBoard(_ id: UUID) {
+        guard file.boards.count > 1, let i = file.boards.firstIndex(where: { $0.id == id }), file.boards[i].all != true else { return }
+        let b = file.boards[i]
+        if !b.windows.isEmpty, !confirm("Delete \(b.name)?", "Its panes keep running. Its notes and web pages are deleted.", "Delete") { return }
+        if id == board.id { switchBoard(file.boards[i == 0 ? 1 : i - 1].id) }
+        b.windows.forEach { unload($0.id); snapshots[$0.id] = nil }
+        file.boards.removeAll { $0.id == id }
+    }
 
     // MARK: Background
 

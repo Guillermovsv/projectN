@@ -29,8 +29,6 @@ for b in "$(dirname "$BIN")"/*.bundle; do [ -e "$b" ] && cp -R "$b" "$APP/Conten
 
 # The Office view's interface (rebuilt only by scripts/build-office.sh).
 cp -R Office/web "$APP/Contents/Resources/Office"
-# The Canvas view's background.
-cp -R Canvas "$APP/Contents/Resources/Canvas"
 
 if [ ! -f build/AppIcon.icns ]; then
   rm -rf build/AppIcon.iconset
