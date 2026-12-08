@@ -180,6 +180,39 @@ struct CanvasTests {
         #expect(CanvasLayout.chat(nil, available: 150) == CanvasLayout.minChatHeight)
     }
 
+    @Test func aClosedWindowTakesItsFloatingChatBoxWithIt() async throws {
+        let store = Store()
+        defer { store.terminateAll() }
+        store.settings.claudeCommand = "/usr/bin/true"
+        let dir = TestHome.projects.appendingPathComponent("float-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let w = store.createWorkspace(name: "float", projectIDs: [store.addProject(url: dir).id])
+        let pane = try #require(store.addPane(tool: .claude, in: w.id, space: w.spaces[0].id))
+        for _ in 0..<200 where store.runtimes[pane.id] == nil { try await Task.sleep(for: .milliseconds(50)) }
+        let canvas = CanvasController(url: TestHome.url.appendingPathComponent("canvas-\(UUID()).json"))
+        canvas.adopt(store)
+        canvas.showProject(pane.projectID)
+        canvas.syncPanes()
+        let frame = try #require(canvas.window(pane.id)).frame
+        // Away from 100%, the focused window's chat box floats over the board.
+        canvas.cameraSettled(CanvasCamera(x: frame.minX - 100, y: frame.minY - 100, scale: 0.8))
+        let surface = CanvasSurfaceView(controller: canvas)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1600, height: 1200), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil }
+        canvas.view.viewport = window.frame.size
+        window.contentView = surface
+        surface.layoutSubtreeIfNeeded()
+        canvas.focus(pane.id, typing: false)
+        surface.sync()
+        surface.sync()
+        #expect(surface.chatLayer.subviews.count == 1)
+        store.closePane(pane.id, in: w.id)
+        canvas.dropClosedPanes()
+        surface.sync()
+        #expect(surface.chatLayer.subviews.isEmpty)
+    }
+
     @Test func theCanvasShowsTheSamePanesAsTheWorkspaces() throws {
         let store = Store()
         defer { store.terminateAll() }

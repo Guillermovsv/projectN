@@ -436,6 +436,8 @@ final class CanvasSurfaceView: NSView {
         let ids = Set(windows.map(\.id))
         for (id, v) in windowViews where !ids.contains(id) {
             v.show(.hidden, session: nil)
+            // The chat box may be floating over the board, outside the window: it has to be taken away too.
+            v.updateChat(nil, workspaceID: nil)
             v.removeFromSuperview()
             windowViews[id] = nil
             details[id] = nil
