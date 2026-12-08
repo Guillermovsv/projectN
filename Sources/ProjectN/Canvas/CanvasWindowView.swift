@@ -34,6 +34,8 @@ final class CanvasWindowView: NSView {
     }
 
     static let headerHeight = 40.0
+    /// The last prompt given to the agent, under the header, as in a workspace.
+    static let promptHeight = 22.0
     /// Around the terminal: room to grab an edge.
     static let margin = 10.0
 
@@ -49,6 +51,7 @@ final class CanvasWindowView: NSView {
     private let card = CanvasAskCard()
     private let grip = CanvasGrip(), corner = CanvasCorner()
     private var chatBox: CanvasChatBox?
+    private var promptBar: NSHostingView<LastPromptBar>?
     private let stub = CanvasChatStub()
     private var chatButton: NSButton?
     private var removeButton: NSButton?
@@ -153,8 +156,10 @@ final class CanvasWindowView: NSView {
     private func pixel(_ v: Double) -> Double { (v * scale * backing).rounded() / (scale * backing) }
 
     private var bodySize: CGSize {
-        CGSize(width: boardFrame.width - 2 * Self.margin, height: max(boardFrame.height - Self.headerHeight - 2 * Self.margin - chatHeight, 20))
+        CGSize(width: boardFrame.width - 2 * Self.margin, height: max(boardFrame.height - Self.headerHeight - promptSpace - 2 * Self.margin - chatHeight, 20))
     }
+
+    private var promptSpace: Double { promptBar == nil ? 0 : Self.promptHeight }
 
     private var chatFrame: CGRect {
         CGRect(x: 2, y: pixel(bounds.height - Self.margin - chatHeight), width: bounds.width - 4, height: chatHeight + 8)
@@ -163,8 +168,10 @@ final class CanvasWindowView: NSView {
     /// `resizing`: the chat box is being dragged; the terminal takes its new size when you let go.
     private func arrange(resizing: Bool = false) {
         label.frame = detail == .chip ? bounds : CGRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
-        body.frame = CGRect(origin: CGPoint(x: pixel(Self.margin), y: pixel(Self.headerHeight + 6)), size: bodySize)
+        body.frame = CGRect(origin: CGPoint(x: pixel(Self.margin), y: pixel(Self.headerHeight + promptSpace + 6)), size: bodySize)
         picture.frame = body.bounds
+        promptBar?.frame = CGRect(x: 0, y: Self.headerHeight, width: bounds.width, height: Self.promptHeight)
+        promptBar?.isHidden = detail == .chip
         let s = buttons.fittingSize
         buttons.frame = CGRect(x: bounds.width - s.width - 10, y: (Self.headerHeight - s.height) / 2, width: s.width, height: s.height)
         label.trailing = buttons.isHidden ? 12 : s.width + 18
@@ -374,6 +381,24 @@ final class CanvasWindowView: NSView {
         overlay = nil
     }
 
+    /// Agent panes only.
+    func updatePrompt(_ pane: Pane?) {
+        guard let pane, pane.tool != .terminal else {
+            if let bar = promptBar { bar.removeFromSuperview(); promptBar = nil; arrange() }
+            return
+        }
+        if let bar = promptBar {
+            if bar.rootView.prompt != pane.lastPrompt { bar.rootView = LastPromptBar(prompt: pane.lastPrompt) }
+        } else {
+            let bar = NSHostingView(rootView: LastPromptBar(prompt: pane.lastPrompt))
+            // The window gives it its size.
+            bar.sizingOptions = []
+            addSubview(bar, positioned: .above, relativeTo: label)
+            promptBar = bar
+            arrange()
+        }
+    }
+
     /// The chat box: real while the window is live.
     func updateChat(_ pane: Pane?, workspaceID: UUID?) {
         removeButton?.isHidden = !controller.canRemove(id)
@@ -499,6 +524,8 @@ final class CanvasWindowView: NSView {
         let p = convert(point, from: superview)
         if !edges(at: p).isEmpty || onGrip(p) { return self }
         if isChat(hit) { return abs(scale - 1) <= 0.001 ? hit : self }
+        // Click the focused window's prompt to read all of it.
+        if let bar = promptBar, hit.isDescendant(of: bar) { return info.focused && abs(scale - 1) <= 0.001 ? hit : self }
         if hit.isDescendant(of: body), hit !== body, info.focused, isLive { return hit }
         return self
     }
@@ -546,7 +573,7 @@ final class CanvasWindowView: NSView {
         case .group:
             surface.nudgeSelection(CGSize(width: CanvasLayout.snap(dx), height: CanvasLayout.snap(dy)))
         case .chat:
-            chatHeight = CanvasLayout.chat(d.chat - dy, available: boardFrame.height - Self.headerHeight - 2 * Self.margin)
+            chatHeight = CanvasLayout.chat(d.chat - dy, available: boardFrame.height - Self.headerHeight - promptSpace - 2 * Self.margin)
             arrange(resizing: true)
         case .window:
             var next = Self.dragged(d.frame, dx: dx, dy: dy, edges: d.edges)
@@ -558,6 +585,7 @@ final class CanvasWindowView: NSView {
             frame = boardFrame
             // The terminal takes its new size once, when you let go.
             label.frame.size.width = bounds.width
+            promptBar?.frame.size.width = bounds.width
             buttons.frame.origin.x = bounds.width - buttons.frame.width - 10
             corner.frame.origin = CGPoint(x: bounds.width - CanvasCorner.size, y: bounds.height - CanvasCorner.size)
             if chatHeight > 0 { arrange(resizing: true) }

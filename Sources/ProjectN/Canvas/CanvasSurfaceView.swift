@@ -478,8 +478,11 @@ final class CanvasSurfaceView: NSView {
             let found = w.type == .pane ? located[w.id] : nil
             if w.type == .pane, found == nil { continue }
             let chat = found.map { controller.chatShown && w.chatHidden != true && $0.1.tool != .terminal } == true
+            // Before placing: it takes room from the terminal.
+            v.updatePrompt(found?.1)
             v.place(w.frame, scale: applied.scale, backing: backing,
-                    chat: chat ? CanvasLayout.chat(w.chat, available: w.frame.height - CanvasWindowView.headerHeight - 2 * CanvasWindowView.margin) : 0)
+                    chat: chat ? CanvasLayout.chat(w.chat, available: w.frame.height - CanvasWindowView.headerHeight
+                        - (found?.1.tool == .terminal ? 0 : CanvasWindowView.promptHeight) - 2 * CanvasWindowView.margin) : 0)
             var i = found.map { info($0.1, store: store, chat: chat) } ?? info(w)
             i.selected = controller.selection.contains(w.id)
             i.expanded = controller.expanded?.id == w.id
