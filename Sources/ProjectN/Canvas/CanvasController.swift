@@ -21,6 +21,8 @@ final class CanvasController: ObservableObject {
     @Published private(set) var selection: Set<UUID> = []
     /// Panes whose terminal is live right now.
     @Published private(set) var liveIDs: Set<UUID> = []
+    /// The window shown large for now. Its own place and size on the board stay as they were.
+    @Published private(set) var expanded: (id: UUID, frame: CGRect, back: CanvasCamera)?
     @Published var renaming: UUID?
     @Published var renamingBoard: UUID?
     /// Web pages on the board, kept while they're loaded; the oldest ones are let go.
@@ -223,6 +225,7 @@ final class CanvasController: ObservableObject {
             store?.focusOverride = nil
         }
         if focusedID != id { focusedID = id }
+        if let e = expanded, e.id != id { expanded = nil }
         if !selection.isEmpty, !selection.contains(id) { selection = [] }
         edit { b in
             if let i = b.windows.firstIndex(where: { $0.id == id }), i != b.windows.count - 1 { b.windows.append(b.windows.remove(at: i)) }
@@ -373,6 +376,7 @@ final class CanvasController: ObservableObject {
     // MARK: Selection
 
     func toggleSelected(_ id: UUID) {
+        expanded = nil
         if selection.isEmpty, let f = focusedID, f != id { selection = [f] }
         focus(nil)
         if selection.remove(id) == nil { selection.insert(id) }
@@ -380,7 +384,7 @@ final class CanvasController: ObservableObject {
     }
 
     func select(_ ids: Set<UUID>) {
-        if !ids.isEmpty { focus(nil) }
+        if !ids.isEmpty { focus(nil); expanded = nil }
         selection = ids
         surface?.sync()
     }
@@ -435,6 +439,7 @@ final class CanvasController: ObservableObject {
                                       "What's written in \(written.count == 1 ? "it" : "them") is lost.", "Delete") { return }
         if let f = focusedID, ids.contains(f) { focus(nil) }
         selection.subtract(ids)
+        if let e = expanded, ids.contains(e.id) { expanded = nil }
         ids.forEach { unload($0); snapshots[$0] = nil }
         edit { b in
             b.windows.removeAll { ids.contains($0.id) }
@@ -459,6 +464,50 @@ final class CanvasController: ObservableObject {
         store.closePane(id, in: w.id)
     }
 
+    /// The panes on this board (web pages and notes aren't panes).
+    var paneIDs: [UUID] { windows.filter { $0.type == .pane && locate($0.id) != nil }.map(\.id) }
+
+    /// Ends every pane on this board, after asking.
+    func closeAllPanes() {
+        let ids = paneIDs
+        guard let store, !ids.isEmpty else { return }
+        let working = ids.filter { store.runtimes[$0]?.isMidTurnNow == true }.count
+        let busy = working == 0 ? "" : " \(working) \(working == 1 ? "is" : "are") still working."
+        guard confirm(ids.count == 1 ? "Close 1 pane?" : "Close all \(ids.count) panes?",
+                      "Every pane on “\(board.name)” is stopped and removed from its workspace too.\(busy)", "Close All Panes") else { return }
+        end(ids)
+    }
+
+    func end(_ ids: [UUID]) {
+        focus(nil)
+        for id in ids { if let (w, _) = locate(id) { store?.closePane(id, in: w.id) } }
+        dropClosedPanes()
+    }
+
+    // MARK: Expanded window
+
+    /// The windows as they're drawn: the expanded one at its large size.
+    var shownWindows: [CanvasWindow] {
+        guard let e = expanded else { return windows }
+        return windows.map { w in var out = w; if w.id == e.id { out.frame = e.frame }; return out }
+    }
+
+    /// Makes a window three times the size of a normal pane (or as much of that as the view holds); again, back.
+    func toggleExpand(_ id: UUID) {
+        if let e = expanded, e.id == id {
+            expanded = nil
+            surface?.sync()
+            return go(e.back)
+        }
+        guard let w = window(id) else { return }
+        let back = expanded?.back ?? view.camera
+        focus(id)
+        let frame = CanvasLayout.expanded(w.frame, in: view.viewport, insets: insets)
+        expanded = (id, frame, back)
+        surface?.sync()
+        go(.centred(frame, scale: 1, in: view.viewport, insets: insets))
+    }
+
     /// Answers the question a pane is waiting on; one that isn't a plain yes/no is shown to you instead.
     func answer(_ id: UUID, approve: Bool) {
         if store?.runtimes[id]?.answerPendingPrompt(approve: approve) != true { focus(id); fly(to: id) }
@@ -466,6 +515,7 @@ final class CanvasController: ObservableObject {
 
     /// All windows, or just the selected ones.
     func tidy() {
+        expanded = nil
         let picked = selection.count > 1 ? selection : Set(windows.map(\.id))
         edit { b in
             let tidied = CanvasLayout.tidy(b.windows.filter { picked.contains($0.id) }) { locate($0)?.pane.projectID }
@@ -516,7 +566,7 @@ final class CanvasController: ObservableObject {
 
     /// To a window at full size; again, back to where you were.
     func fly(to id: UUID, toggle: Bool = false) {
-        guard let w = windows.first(where: { $0.id == id }) else { return }
+        guard let w = shownWindows.first(where: { $0.id == id }) else { return }
         if toggle, let back = cameBackFrom, back.window == id {
             cameBackFrom = nil
             return go(back.camera)
@@ -569,6 +619,7 @@ final class CanvasController: ObservableObject {
         focus(nil)
         selection = []
         cameBackFrom = nil
+        expanded = nil
         let camera = view.camera
         edit { $0.camera = camera }
         file.current = id

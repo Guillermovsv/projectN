@@ -237,6 +237,9 @@ private struct CanvasOptions<L: View>: View {
                 Button("Fit All Windows (⌘0)") { canvas.fitAll() }
             }
             Section {
+                Button("Close All Panes…", role: .destructive) { canvas.closeAllPanes() }.disabled(canvas.paneIDs.isEmpty)
+            }
+            Section {
                 Toggle("Chat Boxes", isOn: $canvas.chatShown)
                 Toggle("Keep the Top Bar Visible (⌘B)", isOn: $canvas.barPinned)
                 Toggle("Show Docks (⇧⌘B)", isOn: $canvas.docksShown)
@@ -618,6 +621,9 @@ private struct CanvasAreas: View {
             Divider().frame(width: 22)
             Button { canvas.tidy() } label: { Image(systemName: "square.grid.2x2") }
                 .buttonStyle(ChromeButtonStyle()).help("Tidy windows")
+            Button { canvas.closeAllPanes() } label: { Image(systemName: "xmark.square") }
+                .buttonStyle(ChromeButtonStyle()).help("Close all panes").accessibilityLabel("Close all panes")
+                .disabled(canvas.paneIDs.isEmpty)
             Button { canvas.panelsLocked.toggle() } label: { Image(systemName: canvas.panelsLocked ? "lock.fill" : "lock.open.fill") }
                 .buttonStyle(ChromeButtonStyle()).help(canvas.panelsLocked ? "Unlock the panels to move them" : "Lock the panels where they are")
             Button { canvas.barPinned.toggle() } label: { Image(systemName: canvas.barPinned ? "pin.fill" : "pin") }

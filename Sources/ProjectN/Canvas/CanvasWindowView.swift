@@ -28,7 +28,7 @@ final class CanvasWindowView: NSView {
 
     struct Info: Equatable {
         var title = "", project = "", branch: String?, question: String?, status = Status.idle, tool = Tool.terminal, focused = false
-        var kind = CanvasWindow.Kind.pane, selected = false
+        var kind = CanvasWindow.Kind.pane, selected = false, expanded = false
         /// What the chat box says while it's only drawn.
         var placeholder = "", options = ""
     }
@@ -52,6 +52,7 @@ final class CanvasWindowView: NSView {
     private let stub = CanvasChatStub()
     private var chatButton: NSButton?
     private var removeButton: NSButton?
+    private var expandButton: NSButton?
     private var browserView: CanvasBrowserView?
     private var noteView: CanvasNoteView?
     private(set) var session: TerminalSession?
@@ -103,7 +104,7 @@ final class CanvasWindowView: NSView {
         card.onOpen = { [weak self] in self?.fly() }
         card.isHidden = true
         for (symbol, tip, action) in [("text.bubble", "Show or hide this window's chat box", #selector(toggleChat)),
-                                      ("arrow.up.left.and.arrow.down.right", "Go to this window (again: back)", #selector(fly)),
+                                      ("arrow.up.left.and.arrow.down.right", "Expand this window", #selector(expand)),
                                       ("ellipsis", "Window options", #selector(menuPressed)),
                                       ("xmark", kind == .pane ? "Take off the canvas (the pane keeps running)" : "Close", #selector(takeOff))] {
             let b = NSButton(image: symbol == "ellipsis" ? .verticalEllipsis : NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(), target: self, action: action)
@@ -115,6 +116,7 @@ final class CanvasWindowView: NSView {
             buttons.addArrangedSubview(b)
             if symbol == "text.bubble" { chatButton = b }
             if symbol == "xmark" { removeButton = b }
+            if action == #selector(expand) { expandButton = b }
         }
         chatButton?.isHidden = true
         if kind == .pane { registerForDraggedTypes(FileDrop.pasteboardTypes) }
@@ -192,7 +194,13 @@ final class CanvasWindowView: NSView {
         layer?.borderWidth = (info.selected ? 3 : asking || info.focused ? 2 : 1) / min(scale, 1)
         let readable = detail != .chip && scale >= 0.6, hidden = buttons.isHidden
         buttons.isHidden = !(readable && (hovered || info.focused))
-        corner.isHidden = !(detail != .chip && (hovered || info.focused))
+        corner.isHidden = !(detail != .chip && (hovered || info.focused)) || info.expanded
+        let tip = info.expanded ? "Back to its size" : "Expand this window"
+        if expandButton?.toolTip != tip {
+            expandButton?.toolTip = tip
+            expandButton?.image = NSImage(systemSymbolName: info.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                          accessibilityDescription: tip)
+        }
         card.isHidden = !(readable && asking && !info.focused)
         card.question = info.question ?? ""
         stub.placeholder = info.placeholder
@@ -518,11 +526,14 @@ final class CanvasWindowView: NSView {
         } else {
             drag = (.window, e, event.locationInWindow, boardFrame, chatHeight, false)
             if chatHeight > 0, chatFrame.contains(p), e.isEmpty {
+                if info.expanded { drag = nil }
                 controller.focus(id, typing: false)
                 focusChat()
                 return
             }
         }
+        // An expanded window stays where it is: moving it would save the large size.
+        if info.expanded, drag?.mode == .window { drag = nil }
         controller.focus(id, typing: drag?.mode != .chat)
     }
 
@@ -633,6 +644,7 @@ final class CanvasWindowView: NSView {
     // MARK: Actions
 
     @objc private func fly() { controller.focus(id); controller.fly(to: id, toggle: true) }
+    @objc private func expand() { controller.toggleExpand(id) }
     @objc private func takeOff() { controller.remove(id) }
     @objc private func toggleChat() { controller.toggleChat(id) }
     @objc private func menuPressed(_ sender: NSButton) { makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender) }

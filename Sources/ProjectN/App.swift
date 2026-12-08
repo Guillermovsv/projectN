@@ -447,6 +447,7 @@ struct AppCommands: Commands {
                 Button("New Web Page") { canvas.addBrowser() }
                 Button("New Note") { canvas.addNote() }
                 Button("New Board") { canvas.newBoard() }
+                Button("Close All Panes…") { canvas.closeAllPanes() }
                 Divider()
                 Button("Keep Project Bar Visible / Auto-Hide") { canvas.barPinned.toggle() }.keyboardShortcut("b", modifiers: [.command])
                 Button("Show / Hide Docks") { canvas.docksShown.toggle() }.keyboardShortcut("b", modifiers: [.command, .shift])

@@ -358,7 +358,7 @@ final class CanvasSurfaceView: NSView {
 
     private func windowID(at p: CGPoint) -> UUID? {
         let b = camera.boardPoint(p)
-        return controller.windows.last { $0.frame.contains(b) }?.id
+        return controller.shownWindows.last { $0.frame.contains(b) }?.id
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -403,7 +403,7 @@ final class CanvasSurfaceView: NSView {
 
     /// A window is being dragged with the pointer at `p` (on the board): the one under it offers to take it.
     func hoverDrop(_ source: UUID, at p: CGPoint) {
-        let target = controller.windows.last { $0.id != source && $0.frame.contains(p) }?.id
+        let target = controller.shownWindows.last { $0.id != source && $0.frame.contains(p) }?.id
         if target != dropTarget { dropTarget.flatMap { windowViews[$0] }?.endDrop() }
         dropTarget = target
         // See-through while it's over another, so both choices can be read.
@@ -432,7 +432,7 @@ final class CanvasSurfaceView: NSView {
     /// Brings the window views in line with the board and the Store. Cheap when nothing changed.
     func sync() {
         guard window != nil, bounds.width > 0, let store = controller.store else { return }
-        let windows = controller.windows
+        let windows = controller.shownWindows
         let ids = Set(windows.map(\.id))
         for (id, v) in windowViews where !ids.contains(id) {
             v.show(.hidden, session: nil)
@@ -480,6 +480,7 @@ final class CanvasSurfaceView: NSView {
                     chat: chat ? CanvasLayout.chat(w.chat, available: w.frame.height - CanvasWindowView.headerHeight - 2 * CanvasWindowView.margin) : 0)
             var i = found.map { info($0.1, store: store, chat: chat) } ?? info(w)
             i.selected = controller.selection.contains(w.id)
+            i.expanded = controller.expanded?.id == w.id
             v.info = i
             v.show(details[w.id] ?? .hidden, session: w.type == .pane ? store.runtimes[w.id] : nil)
             v.updateChat(found?.1, workspaceID: found?.0)

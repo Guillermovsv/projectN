@@ -43,6 +43,17 @@ struct CanvasTests {
         #expect(CanvasCamera.showing(CGRect(x: 0, y: 0, width: 100, height: 100), in: viewport, insets: i).scale == 1)
     }
 
+    @Test func expandedIsThreeTimesAPaneAndFitsTheView() {
+        let own = CGRect(origin: .zero, size: CanvasLayout.defaultSize), i = CanvasInsets()
+        let big = CanvasLayout.expanded(own, in: CGSize(width: 2400, height: 1500), insets: i)
+        let times = big.width * big.height / (own.width * own.height)
+        #expect(times > 2.8 && times < 3.1)
+        #expect(abs(big.midX - own.midX) <= CanvasLayout.grid && abs(big.midY - own.midY) <= CanvasLayout.grid)
+        let small = CanvasLayout.expanded(own, in: viewport, insets: i)
+        #expect(small.width <= viewport.width - i.left - i.right && small.height <= viewport.height - i.top - i.bottom)
+        #expect(small.width > own.width)
+    }
+
     @Test func detailFollowsSizeOnScreen() {
         let a = window(0, 0), far = window(9000, 0)
         #expect(details([a, far]) == [a.id: .live, far.id: .hidden])
@@ -193,6 +204,14 @@ struct CanvasTests {
         canvas.remove(one.id)
         canvas.syncPanes()
         #expect(canvas.window(one.id) != nil)
+        // Expanding is only how it's drawn: the board keeps the window's size.
+        canvas.view.viewport = CGSize(width: 2000, height: 1300)
+        let kept = try #require(canvas.window(one.id)).frame
+        canvas.toggleExpand(one.id)
+        let shown = try #require(canvas.shownWindows.first { $0.id == one.id }).frame
+        #expect(shown.width * shown.height > kept.width * kept.height && canvas.window(one.id)?.frame == kept)
+        canvas.toggleExpand(one.id)
+        #expect(canvas.expanded == nil)
         // A project's own canvas has only its panes.
         canvas.showProject(b.id)
         #expect(canvas.windows.map(\.id) == [two.id] && canvas.board.projectID == b.id)
@@ -208,6 +227,13 @@ struct CanvasTests {
         let note = canvas.addNote()
         canvas.setText("buy milk", of: note)
         canvas.saveNow()
+        // Closing all of a board's panes ends those and leaves the other projects' alone.
+        let own = canvas.board.id
+        canvas.showProject(a.id)
+        canvas.end(canvas.paneIDs)
+        #expect(canvas.windows.isEmpty && canvas.locate(one.id) == nil && canvas.locate(three.id) == nil)
+        #expect(canvas.locate(two.id) != nil)
+        canvas.switchBoard(own)
         // A closed pane leaves every board.
         store.closePane(two.id, in: wb.id)
         canvas.dropClosedPanes()

@@ -160,6 +160,18 @@ enum CanvasLayout {
 
     static func snap(_ v: Double) -> Double { (v / grid).rounded() * grid }
 
+    /// `frame` grown around its middle to three times the area of a normal pane, no larger than what the view shows
+    /// at full size, and never smaller than it already is on a side that fits.
+    static func expanded(_ frame: CGRect, in viewport: CGSize, insets: CanvasInsets) -> CGRect {
+        let k = 3.0.squareRoot()
+        func side(_ own: Double, _ normal: Double, _ room: Double, _ least: Double) -> Double {
+            max((min(max(own, normal * k), room) / grid).rounded(.down) * grid, least)
+        }
+        let w = side(frame.width, defaultSize.width, viewport.width - insets.left - insets.right, minSize.width)
+        let h = side(frame.height, defaultSize.height, viewport.height - insets.top - insets.bottom, minSize.height)
+        return CGRect(x: snap(frame.midX - w / 2), y: snap(frame.midY - h / 2), width: w, height: h)
+    }
+
     static func snap(_ r: CGRect) -> CGRect {
         CGRect(x: snap(r.minX), y: snap(r.minY), width: max(snap(r.width), minSize.width), height: max(snap(r.height), minSize.height))
     }
