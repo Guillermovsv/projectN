@@ -14,7 +14,7 @@ struct AudioInputDevice: Identifiable, Hashable {
 }
 
 enum AudioDevices {
-    static let automatic = "auto"      // built-in mic when the default input is Bluetooth
+    static let automatic = "auto"      // built-in mic when the default input is Bluetooth or virtual
     static let systemDefault = "system"
 
     static func inputDevices() -> [AudioInputDevice] {
@@ -42,12 +42,10 @@ enum AudioDevices {
             return nil
         case automatic:
             guard let def = defaultInput() else { return nil }
-            guard def.isBluetooth else {
-                // Pin the current default rather than following it: when AirPods connect and become the default
-                // input, a pinned engine keeps working on the same mic instead of breaking mid-dictation.
-                let pinnable = def.transport != kAudioDeviceTransportTypeVirtual && def.transport != kAudioDeviceTransportTypeAggregate
-                return pinnable ? def : nil
-            }
+            // A virtual or aggregate default may be forwarding the headset's mic, so it is skipped like Bluetooth.
+            let direct = !def.isBluetooth && def.transport != kAudioDeviceTransportTypeVirtual
+                && def.transport != kAudioDeviceTransportTypeAggregate
+            if direct { return def }
             return inputDevices().first { $0.isBuiltIn } ?? inputDevices().first { !$0.isBluetooth }
         default:
             // A specific mic; if it's unplugged, fall back to automatic.

@@ -34,15 +34,9 @@ final class Transcriber {
     /// Which mic to record from (nil = system default). Called on a background queue.
     var inputDeviceProvider: () -> AudioInputDevice? = { nil }
 
-    /// A ready-to-record engine. Building one costs ~1.5 s (CoreAudio opens the input unit and, when we switch
-    /// away from a Bluetooth mic, reconfigures it), which used to freeze the app on every fn press. So it is
-    /// built in the background ahead of time and reused; it is thrown away and rebuilt only when the audio
-    /// setup changes (wake/unlock, device plugged in or out, mic setting) — a stale engine is what crashed
-    /// after unlocking. A prepared but stopped engine does not open the mic.
+    /// The mic to record from, looked up ahead of time in the background. Preparing it does not open it.
     private struct Warm {
-        let engine: AVAudioEngine
-        let requestedUID: String?     // what was asked for (nil = system default)
-        let switched: Bool            // the device switch actually happened
+        let capture: MicCapture
     }
     /// CoreAudio can block forever, so nothing on the main thread waits on it without a limit.
     private static let startTimeout: TimeInterval = 4      // an on-demand build alone can take ~2.5 s
@@ -55,11 +49,10 @@ final class Transcriber {
         get { warmLock.withLock { warmStorage } }
         set { warmLock.withLock { warmStorage = newValue } }
     }
-    private var engine: AVAudioEngine?   // the engine of the current dictation (main thread)
+    private var capture: MicCapture?     // the mic of the current dictation (main thread)
     private var rebuildAfterRecording = false
     private var recheckAfterRecording = false
     private var pendingRebuild: (reason: String, force: Bool)?
-    private var configObserver: NSObjectProtocol?
     private var rebuildWork: DispatchWorkItem?
     /// Bluetooth connecting/disconnecting can leave an engine that starts fine but delivers pure digital silence —
     /// every dictation then ends in “No speech detected”. If a recording heard nothing at all, the next one gets a
@@ -173,7 +166,7 @@ final class Transcriber {
             monitorStorage = monitor
         }
 
-        let tapBlock: AVAudioNodeTapBlock = { [weak self] buffer, when in
+        let tapBlock: MicCapture.Handler = { [weak self] buffer, when in
             guard let self else { return }
             let copy = buffer.copy() as? AVAudioPCMBuffer
             let monitor = self.sinkLock.withLock { () -> ((AVAudioPCMBuffer) -> Void)? in
@@ -199,7 +192,12 @@ final class Transcriber {
             var lastError: Error = TranscriberError.micUnavailable("no input format")
             for attempt in 0..<2 {
                 guard let w = takeWarm(forceRebuild: attempt > 0) else { continue }
-                do { return .success((w, try Self.begin(w, tap: tapBlock))) }
+                do {
+                    try w.capture.start(handler: tapBlock) { [weak self, weak capture = w.capture] in
+                        self?.micChanged(capture)
+                    }
+                    return .success((w, w.capture.format))
+                }
                 catch {
                     lastError = error
                     Diagnostics.log("audio start failed (\(attempt == 0 ? "warm engine" : "fresh engine")): \(error.localizedDescription)")
@@ -210,7 +208,7 @@ final class Transcriber {
             return .failure(lastError)
         }, discard: { result in
             // It started after we gave up: never leave the mic open.
-            if case .success(let started) = result { Self.end(started.0.engine) }
+            if case .success(let started) = result { started.0.capture.stop() }
         })
         let w: Warm, micFormat: AVAudioFormat
         do {
@@ -233,8 +231,7 @@ final class Transcriber {
             throw error
         }
         markAudio(stuck: false)
-        engine = w.engine
-        observeConfiguration(of: w.engine)
+        capture = w.capture
         isRecording = true
         startDate = Date()
         Diagnostics.log(String(format: "recording started in %.0f ms", Date().timeIntervalSince(t0) * 1000))
@@ -481,15 +478,14 @@ final class Transcriber {
             Diagnostics.log("the mic delivered only silence — rebuilding the audio engine")
             rebuildAfterRecording = true
         }
-        if let e = engine, worker.run(timeout: Self.stopTimeout, work: { Self.end(e) }) == nil {
+        if let c = capture, worker.run(timeout: Self.stopTimeout, work: { c.stop() }) == nil {
             Diagnostics.log("audio stop timed out — CoreAudio is not responding, moving to a fresh audio queue")
             // The job may never have got its turn; the mic must still be released.
-            DispatchQueue.global(qos: .utility).async { Self.end(e) }
+            DispatchQueue.global(qos: .utility).async { c.stop() }
             warm = nil
             markAudio(stuck: true)
         }
-        engine = nil
-        if let o = configObserver { NotificationCenter.default.removeObserver(o); configObserver = nil }
+        capture = nil
         sinkLock.withLock {
             sinkStorage?.finish()
             sinkStorage = nil
@@ -508,17 +504,12 @@ final class Transcriber {
         }
     }
 
-    private func observeConfiguration(of e: AVAudioEngine) {
-        if let o = configObserver { NotificationCenter.default.removeObserver(o) }
-        // Only the engine being recorded with: building an engine fires this too, so a global
-        // observer would rebuild forever. AVAudioEngine has already stopped itself when this arrives.
-        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                                object: e, queue: .main) { [weak self] _ in
-            guard let self, self.isRecording else { return }
-            self.rebuildAfterRecording = true
-            Diagnostics.log("audio device changed during the recording — stopping it")
-            self.onInterrupted?()
-        }
+    /// Main thread: the recording's own mic went away or changed format.
+    private func micChanged(_ changed: MicCapture?) {
+        guard isRecording, let changed, changed === capture, !rebuildAfterRecording else { return }
+        rebuildAfterRecording = true
+        Diagnostics.log("audio device changed during the recording — stopping it")
+        onInterrupted?()
     }
 
     // MARK: Warm engine
@@ -532,8 +523,8 @@ final class Transcriber {
             let finished: Void? = self.worker.run(timeout: Self.prewarmTimeout, work: { [weak self] in
                 guard let self else { return }
                 if discardExisting { self.warm = nil }
-                let device = self.inputDeviceProvider()
-                if let w = self.warm, w.requestedUID == device?.uid { return }
+                let device = self.targetDevice()
+                if let w = self.warm, w.capture.deviceID == device?.id { return }
                 if let reason { Diagnostics.log("rebuilding audio engine — \(reason)") }
                 _ = self.buildWarm(device)
             })
@@ -569,62 +560,30 @@ final class Transcriber {
     /// On the worker. Returns the warm engine if it matches the current mic, otherwise builds one now
     /// (the worker is serial, so a build already running finishes first rather than starting a second one).
     private func takeWarm(forceRebuild: Bool) -> Warm? {
-        let device = inputDeviceProvider()
-        if !forceRebuild, let w = warm, w.requestedUID == device?.uid { return w }
+        let device = targetDevice()
+        if !forceRebuild, let w = warm, w.capture.deviceID == device?.id { return w }
         let t0 = Date()
         let w = buildWarm(device)
         Diagnostics.log(String(format: "audio engine built on demand in %.0f ms", Date().timeIntervalSince(t0) * 1000))
         return w
     }
 
-    /// On the worker. A build left behind by an abandoned queue must not replace the current engine.
+    /// The chosen mic, or the system default when none is chosen.
+    private func targetDevice() -> AudioInputDevice? { inputDeviceProvider() ?? AudioDevices.defaultInput() }
+
+    /// On the worker. A build left behind by an abandoned queue must not replace the current one.
     private func buildWarm(_ device: AudioInputDevice?) -> Warm? {
         let generation = worker.generation
-        let w = Self.build(device)
+        let w = device.flatMap { dev -> Warm? in
+            guard let capture = MicCapture(deviceID: dev.id) else {
+                Diagnostics.log("could not open mic \(dev.name)")
+                return nil
+            }
+            Diagnostics.log("mic ready: \(dev.name)")
+            return Warm(capture: capture)
+        }
         if worker.generation == generation { warm = w }
         return w
-    }
-
-    private static func end(_ engine: AVAudioEngine) {
-        _ = NVTryObjC({ engine.inputNode.removeTap(onBus: 0) }, nil)
-        engine.stop()
-    }
-
-    private static func build(_ device: AudioInputDevice?) -> Warm? {
-        let e = AVAudioEngine()
-        let input = e.inputNode
-        var switched = false
-        if let dev = device {
-            // Record from this mic instead of the system default (must happen before reading the format).
-            do { try input.auAudioUnit.setDeviceID(dev.id); switched = true; Diagnostics.log("audio engine ready — mic: \(dev.name)") }
-            catch { Diagnostics.log("could not switch mic to \(dev.name): \(error.localizedDescription)") }
-        }
-        _ = format(of: input, switched: switched)     // pay CoreAudio's setup cost now, not on fn press
-        return Warm(engine: e, requestedUID: device?.uid, switched: switched)
-    }
-
-    /// After switching devices the node's output format still describes the old mic; the input side has the
-    /// real hardware format, and tapping with anything else throws "format mismatch".
-    private static func format(of input: AVAudioInputNode, switched: Bool) -> AVAudioFormat {
-        switched ? input.inputFormat(forBus: 0) : input.outputFormat(forBus: 0)
-    }
-
-    /// Installs the tap and starts the engine. Throws (never crashes) if the engine is stale.
-    private static func begin(_ w: Warm, tap: @escaping AVAudioNodeTapBlock) throws -> AVAudioFormat {
-        let input = w.engine.inputNode
-        let f = format(of: input, switched: w.switched)
-        guard f.sampleRate > 0, f.channelCount > 0 else { throw TranscriberError.micUnavailable("no input format") }
-        _ = NVTryObjC({ input.removeTap(onBus: 0) }, nil)
-        var objcError: NSError?
-        guard NVTryObjC({ input.installTap(onBus: 0, bufferSize: 1024, format: f, block: tap) }, &objcError) else {
-            throw TranscriberError.micUnavailable(objcError?.localizedDescription ?? "tap failed")
-        }
-        w.engine.prepare()
-        do { try w.engine.start() } catch {
-            _ = NVTryObjC({ input.removeTap(onBus: 0) }, nil)
-            throw error
-        }
-        return f
     }
 
     // MARK: Helpers
