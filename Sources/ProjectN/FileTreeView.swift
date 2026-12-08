@@ -16,6 +16,17 @@ final class FileTreeModel: ObservableObject {
     @Published var showHidden = false { didSet { cache.removeAll(); objectWillChange.send() } }
     @Published private var cache: [URL: [Entry]] = [:]
 
+    /// New / changed files of the chat being followed, by path relative to `root`.
+    @Published private(set) var marks: [String: ChatFiles.Mark] = [:]
+    private var chat: (id: UUID, since: Date)?
+
+    func follow(_ pane: Pane?) {
+        guard pane?.id != chat?.id else { return }
+        chat = pane.map { ($0.id, $0.createdAt) }
+        marks = [:]
+        refresh()
+    }
+
     /// Expanded folders per root, so switching projects keeps each tree's state.
     private var expandedByRoot: [URL: Set<URL>] = [:]
 
@@ -26,6 +37,7 @@ final class FileTreeModel: ObservableObject {
         expanded = url.flatMap { expandedByRoot[$0] } ?? []
         selection = nil
         cache.removeAll()
+        marks = [:]
     }
 
     func children(_ dir: URL) -> [Entry] {
@@ -81,12 +93,17 @@ final class FileTreeModel: ObservableObject {
         refreshing = true
         let dirs = [root] + Array(expanded)
         let showHidden = self.showHidden
+        let chat = self.chat
         Self.refreshQueue.async { [weak self] in
             var fresh: [URL: [Entry]] = [:]
             var gone = Set<URL>()
             for dir in dirs {
                 if FileManager.default.fileExists(atPath: dir.path) { fresh[dir] = Self.list(dir, showHidden: showHidden) }
                 else { gone.insert(dir) }
+            }
+            var marks: [String: ChatFiles.Mark] = [:]
+            if let chat, let baseline = ChatFiles.baseline(chat.id), let files = ChatFiles.scan(root) {
+                marks = ChatFiles.marks(files, baseline: baseline, since: chat.since)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -98,6 +115,7 @@ final class FileTreeModel: ObservableObject {
                 // Forget folders that disappeared.
                 if !gone.isEmpty, !self.expanded.isDisjoint(with: gone) { self.expanded.subtract(gone) }
                 if next != self.cache { self.cache = next }
+                if self.chat?.id == chat?.id, marks != self.marks { self.marks = marks }
             }
         }
     }
@@ -121,6 +139,15 @@ struct FileTreeView: View {
         return store.focusedProjectID.flatMap(store.project) ?? candidates.first
     }
 
+    /// The chat whose files are marked: the focused one if it's in this project, else the project's newest.
+    private var followed: Pane? {
+        guard let project else { return nil }
+        let spaces = store.selectedWorkspace?.spaces ?? store.state.workspaces.flatMap(\.spaces)
+        let chats = spaces.flatMap(\.panes).filter { $0.tool != .terminal && $0.projectID == project.id && $0.directory == nil }
+        let focused = store.selectedSpace?.focusedPaneID
+        return chats.first { $0.id == focused } ?? chats.max { $0.createdAt < $1.createdAt }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -132,7 +159,8 @@ struct FileTreeView: View {
                             FileRow(entry: entry, depth: depth,
                                     expanded: model.expanded.contains(entry.url),
                                     selected: model.selection == entry.url,
-                                    root: project.path)
+                                    root: project.path,
+                                    mark: model.marks[relative(entry.url.path, to: project.path)])
                                 .onTapGesture(count: 2) {
                                     if !entry.isDir { NSWorkspace.shared.open(entry.url) }
                                 }
@@ -150,7 +178,8 @@ struct FileTreeView: View {
                 placeholder(project == nil ? "No project selected" : "Folder not found")
             }
         }
-        .onAppear { model.setRoot(project.map { URL(fileURLWithPath: $0.path) }) }
+        .onAppear { model.setRoot(project.map { URL(fileURLWithPath: $0.path) }); model.follow(followed) }
+        .onChange(of: followed?.id) { _, _ in model.follow(followed) }
         .onChange(of: project?.path) { _, path in model.setRoot(path.map { URL(fileURLWithPath: $0) }) }
         .onReceive(refreshTimer) { _ in model.refresh() }
     }
@@ -243,6 +272,7 @@ private struct FileRow: View {
     let expanded: Bool
     let selected: Bool
     let root: String
+    let mark: ChatFiles.Mark?
     @ViewState private var hover = false
 
     var body: some View {
@@ -260,15 +290,21 @@ private struct FileRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
+            if let mark {
+                Circle().fill(mark == .new ? Color.green : Color.yellow).frame(width: 7, height: 7)
+            }
         }
         .padding(.leading, 8 + CGFloat(depth) * 14)
         .padding(.trailing, 8)
         .frame(height: 24)
-        .background(selected ? Color.appAccent.opacity(0.25) : (hover ? Color.primary.opacity(0.05) : .clear))
+        .background(selected ? Color.appAccent.opacity(0.25)
+                    : mark == .new && !entry.isDir ? Color.green.opacity(hover ? 0.18 : 0.12)
+                    : hover ? Color.primary.opacity(0.05) : .clear)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .handCursor()
-        .help(entry.url.path)
+        .help(entry.url.path + (mark.map { entry.isDir ? "\nHas files created or changed in this chat"
+                                                : $0 == .new ? "\nCreated since this chat started" : "\nChanged since this chat started" } ?? ""))
     }
 
     private var icon: NSImage { NSWorkspace.shared.icon(forFile: entry.url.path) }

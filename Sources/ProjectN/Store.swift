@@ -554,6 +554,7 @@ final class Store: ObservableObject {
         }
         updateWorkspace(wid) { if !$0.projectIDs.contains(pid) { $0.projectIDs.append(pid) } }
         updateSpace(sid, in: wid) { $0.panes.append(pane); $0.focusedPaneID = pane.id }
+        if tool != .terminal, let p = project(pid) { ChatFiles.snapshot(pane.id, root: URL(fileURLWithPath: p.path)) }
         start(pane, in: wid, resume: false)
         return pane
     }
@@ -980,6 +981,7 @@ final class Store: ObservableObject {
         scrollbackSavedAt.removeValue(forKey: id)
         killRuntime(id)
         try? FileManager.default.removeItem(at: scrollbackURL(id))
+        ChatFiles.forget(id)
     }
 
     /// Stops the pane's process; returns its process groups so a restart can wait for them to exit.
