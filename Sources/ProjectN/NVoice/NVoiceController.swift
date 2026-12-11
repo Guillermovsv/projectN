@@ -31,7 +31,9 @@ enum SingleInstance {
             .appendingPathComponent("NVoice", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("nvoice.lock").path
-        let f = open(path, O_CREAT | O_RDWR, 0o644)
+        // O_CLOEXEC: agents launched from ProjectN (a Codex daemon, for one) must not inherit the locked file,
+        // or they keep holding the lock after ProjectN quits and dictation never starts again.
+        let f = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard f >= 0 else { return true }          // can't lock → don't block the user
         if flock(f, LOCK_EX | LOCK_NB) != 0 {
             close(f)
