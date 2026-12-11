@@ -18,17 +18,29 @@ enum ChatFiles {
     private static var dir: URL { AppHome.root.appendingPathComponent("chat-files") }
     private static func file(_ chat: UUID) -> URL { dir.appendingPathComponent("\(chat.uuidString).json") }
 
-    /// Relative path → modification date of every file under `root`; nil when there are more than `limit`.
-    static func scan(_ root: URL, limit: Int = limit) -> [String: Date]? {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
+    /// When a file was created and last modified.
+    struct Stamp: Equatable {
+        var created: Date
+        var modified: Date
+    }
+
+    /// Relative path → dates of every file under `root`; nil when there are more than `limit`.
+    static func scan(_ root: URL, limit: Int = limit) -> [String: Stamp]? {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .creationDateKey, .contentModificationDateKey]
         guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
                                                         options: [.producesRelativePathURLs]) else { return nil }
-        var out: [String: Date] = [:]
+        var out: [String: Stamp] = [:]
         for case let url as URL in walk {
-            if skipped.contains(url.lastPathComponent) { walk.skipDescendants(); continue }
-            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isDirectory != true else { continue }
+            let v = try? url.resourceValues(forKeys: Set(keys))
+            if skipped.contains(url.lastPathComponent) {
+                // Only for a folder: called on a file (a .DS_Store), it makes the enumerator skip the next folder.
+                if v?.isDirectory == true { walk.skipDescendants() }
+                continue
+            }
+            guard let v, v.isDirectory != true else { continue }
             if out.count >= limit { return nil }
-            out[url.relativePath] = v.contentModificationDate ?? .distantPast
+            let modified = v.contentModificationDate ?? .distantPast
+            out[url.relativePath] = Stamp(created: v.creationDate ?? modified, modified: modified)
         }
         return out
     }
@@ -52,12 +64,14 @@ enum ChatFiles {
     }
 
     /// Marks by relative path. Folders holding a marked file are marked too, so a collapsed folder still shows it.
-    static func marks(_ files: [String: Date], baseline: Set<String>, since: Date) -> [String: Mark] {
+    /// A file missing from the baseline but created before `since` was there all along (snapshots taken before
+    /// the .DS_Store fix in `scan` left whole folders out): it is marked only if it changed.
+    static func marks(_ files: [String: Stamp], baseline: Set<String>, since: Date) -> [String: Mark] {
         var out: [String: Mark] = [:]
-        for (path, modified) in files {
+        for (path, stamp) in files {
             let mark: Mark
-            if !baseline.contains(path) { mark = .new }
-            else if modified > since { mark = .changed }
+            if !baseline.contains(path) && stamp.created > since { mark = .new }
+            else if stamp.modified > since { mark = .changed }
             else { continue }
             out[path] = mark
             var parent = (path as NSString).deletingLastPathComponent

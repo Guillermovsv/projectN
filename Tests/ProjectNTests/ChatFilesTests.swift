@@ -31,4 +31,32 @@ struct ChatFilesTests {
         ChatFiles.forget(chat)
         #expect(ChatFiles.baseline(chat) == nil)
     }
+
+    /// A .DS_Store used to make the scan skip whatever folder came next, so changes there never showed.
+    @Test func scanDoesNotSkipFoldersNextToADSStore() throws {
+        _ = TestHome.url
+        let fm = FileManager.default
+        let root = TestHome.projects.appendingPathComponent("chat-files-\(UUID())")
+        let paths = [".DS_Store"] + (0..<12).flatMap { ["d\($0)/.DS_Store", "d\($0)/f.txt", "d\($0)/e\($0)/g.txt"] }
+        for p in paths {
+            let url = root.appendingPathComponent(p)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "x".write(to: url, atomically: true, encoding: .utf8)
+        }
+        let files = try #require(ChatFiles.scan(root))
+        #expect(Set(files.keys) == Set(paths.filter { !$0.hasSuffix(".DS_Store") }))
+    }
+
+    /// Snapshots taken with that bug miss files: one created before the chat is not new, only changed if edited.
+    @Test func fileMissingFromAnOldSnapshotIsNotNew() {
+        let since = Date()
+        let before = since.addingTimeInterval(-60), after = since.addingTimeInterval(60)
+        let files: [String: ChatFiles.Stamp] = [
+            "missed/old.txt": .init(created: before, modified: before),
+            "missed/edited.txt": .init(created: before, modified: after),
+            "made.txt": .init(created: after, modified: after),
+        ]
+        #expect(ChatFiles.marks(files, baseline: [], since: since)
+                == ["missed/edited.txt": .changed, "missed": .changed, "made.txt": .new])
+    }
 }
