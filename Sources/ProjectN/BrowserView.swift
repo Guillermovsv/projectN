@@ -258,12 +258,18 @@ final class BrowserTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         owner?.save()
     }
 
+    /// A closed tab's page is ended, not just paused: a site like YouTube starts playing again by itself
+    /// (or after it finishes loading), so its sound kept going with nothing on screen.
     func tearDown() {
         hiddenTimer?.invalidate()
+        hiddenTimer = nil
+        observations = []
         webView.stopLoading()
         webView.pauseAllMediaPlayback()
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
+        webView.loadHTMLString("", baseURL: nil)
         webView.removeFromSuperview()
-        observations = []
     }
 
     // MARK: Suspend while hidden (RAM)
