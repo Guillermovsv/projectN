@@ -825,15 +825,31 @@ final class Store: ObservableObject {
         @Published var text = ""
         @Published var attachments: [URL] = []
         @Published var recipients: [PaneRef] = []
-        /// Things pointed out in the browser (◎), sent with the message as numbered references.
+        /// Things pointed out in the browser (◎). Each is typed into the text as "[n: label]"; the ones still
+        /// referenced there are sent with the message as numbered references.
         @Published var marks: [BrowserMark] = []
         @Published var hidden = false
+        /// Inserts text at the chat box's cursor (set by the text view on screen). False when there's none.
+        var inserter: ((String) -> Bool)?
 
-        var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && marks.isEmpty }
+        var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
 
-        @MainActor func removeMark(_ m: BrowserMark) {
-            marks.removeAll { $0.id == m.id }
-            BrowserPointing.unmark([m])
+        /// Types `s` where the cursor is (or at the end when the chat box isn't on screen).
+        func insertAtCursor(_ s: String) {
+            if inserter?(s) == true { return }
+            let sep = text.isEmpty || text.last?.isWhitespace == true ? "" : " "
+            text += sep + s + " "
+        }
+
+        /// The marks still referenced in the text.
+        var referencedMarks: [BrowserMark] { marks.filter { $0.isReferenced(in: text) } }
+
+        /// Drops the marks whose reference was deleted from the text (and their highlight on the page).
+        @MainActor func pruneMarks() {
+            let gone = marks.filter { !$0.isReferenced(in: text) }
+            guard !gone.isEmpty else { return }
+            marks.removeAll { m in gone.contains { $0.id == m.id } }
+            BrowserPointing.unmark(gone)
         }
 
         func attach(_ urls: [URL]) {
@@ -870,7 +886,7 @@ final class Store: ObservableObject {
         let message = c.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = c.attachments.map { Shell.quote($0.path) }.joined(separator: " ")
         var body = message
-        let pointed = BrowserMark.promptBlock(c.marks)
+        let pointed = BrowserMark.promptBlock(c.referencedMarks)
         if !pointed.isEmpty { body += (body.isEmpty ? "Look at what I pointed out in the browser:" : "") + "\n\n" + pointed }
         if !files.isEmpty { body += (body.isEmpty ? "" : "\n\n") + files }
         guard !body.isEmpty else { return }

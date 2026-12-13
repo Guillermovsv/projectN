@@ -1,9 +1,10 @@
 import AppKit
 import WebKit
 
-/// Something pointed out in the browser ("señalar"): an element, an area or a text selection. It lives in a pane's
-/// chat box as a numbered chip, stays highlighted on the page with the same number, and is sent with the message as
-/// a reference block (URL, selector, text, HTML and a cropped screenshot) the agent can act on.
+/// Something pointed out in the browser ("señalar"): an element, an area or a text selection. It is typed into a
+/// pane's chat box at the cursor as a numbered reference ("[1: <h1.hero>]"), stays highlighted on the page with the
+/// same number, and is sent with the message as a reference block (URL, selector, text, HTML and a cropped
+/// screenshot) the agent can act on. Deleting the reference from the text drops it.
 struct BrowserMark: Identifiable, Hashable {
     enum Kind: String { case element, area, text }
 
@@ -24,14 +25,12 @@ struct BrowserMark: Identifiable, Hashable {
     let box: String
     var imagePath: String?
 
-    var chipText: String { "\(number) · \(label)" }
+    /// What's typed into the chat box: "[1: <h1.hero__title>]".
+    var token: String { "[\(number): \(label)]" }
 
-    var helpText: String {
-        var lines = ["[\(number)] \(kind == .area ? "Area" : kind == .text ? "Text" : "Element") on \(url)"]
-        if !selector.isEmpty { lines.append(selector) }
-        if !text.isEmpty { lines.append("“\(text.prefix(160))”") }
-        lines.append("Click × to remove · hover to find it on the page")
-        return lines.joined(separator: "\n")
+    /// Still referenced by the draft: its "[n:" (or a bare "[n]" typed by hand) is in the text.
+    func isReferenced(in text: String) -> Bool {
+        text.contains("[\(number):") || text.contains("[\(number)]")
     }
 
     /// The block appended to the message.
@@ -504,12 +503,14 @@ extension BrowserTab {
             return
         }
         let composer = store.composer(target.paneID)
+        composer.pruneMarks()
         let number = (composer.marks.map(\.number).max() ?? 0) + 1
         guard var mark = BrowserMark.from(body, number: number, tabID: self.id) else { return }
         pointJS("P.confirm(id, n)", ["id": id, "n": number])
         mark.imagePath = await snapshotMark(id: id, rect: body["rect"] as? [String: Any], number: number)
         composer.marks.append(mark)
         if composer.hidden { composer.hidden = false }
+        composer.insertAtCursor(mark.token)
         showPointingNotice("[\(number)] added to \(store.paneTitle(pane))’s prompt")
     }
 

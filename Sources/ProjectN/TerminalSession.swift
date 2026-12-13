@@ -434,22 +434,79 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
 
     private var nextSlashCommand = DispatchTime.now()
 
-    /// Types slash commands (e.g. "/model claude-opus-5-5") into the running agent, one after another.
+    /// Slash commands waiting to be typed, in order.
+    private var slashQueue: [String] = []
+    private var slashTyping = false
+
+    /// Types slash commands (e.g. "/model claude-opus-5-5") into the running agent, one after another. A command
+    /// is typed only while the agent's own input box is empty: typed after a draft there, its Return would send
+    /// your draft (with the command stuck to its end). It waits until you send or clear the draft.
     func runSlashCommands(_ commands: [String]) {
-        // After the ones still being typed: two quick changes used to end up on one line ("/effort medium/effort low").
-        let start = max(nextSlashCommand, .now())
-        nextSlashCommand = start + 2.2 * Double(commands.count)
-        for (i, cmd) in commands.enumerated() {
-            // Give Claude time to finish the previous command (e.g. /model saves settings) before typing the next.
-            let t = 2.2 * Double(i)
-            DispatchQueue.main.asyncAfter(deadline: start + t) { [weak self] in
-                guard let self, self.isRunning else { return }
-                self.view.send(txt: cmd)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    guard let self, self.isRunning else { return }
-                    self.view.send(txt: "\r")
-                }
+        // Changing the same setting again replaces the waiting command ("/effort high" then "/effort low").
+        for cmd in commands {
+            let verb = cmd.split(separator: " ").first.map(String.init) ?? cmd
+            slashQueue.removeAll { $0.split(separator: " ").first.map(String.init) == verb }
+            slashQueue.append(cmd)
+        }
+        typeNextSlashCommand()
+    }
+
+    private func typeNextSlashCommand() {
+        guard !slashTyping, !slashQueue.isEmpty else { return }
+        guard isRunning, !terminated else { slashQueue = []; return }
+        slashTyping = true
+        // After the previous one: two quick changes used to end up on one line ("/effort medium/effort low").
+        DispatchQueue.main.asyncAfter(deadline: max(nextSlashCommand, .now())) { [weak self] in
+            guard let self else { return }
+            guard self.isRunning, !self.terminated else { self.slashQueue = []; self.slashTyping = false; return }
+            if self.inputHasDraft() {
+                self.nextSlashCommand = .now() + 0.5
+                self.slashTyping = false
+                self.typeNextSlashCommand()
+                return
             }
+            let cmd = self.slashQueue.removeFirst()
+            self.view.send(txt: cmd)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                if self.isRunning { self.view.send(txt: "\r") }
+                // Give Claude time to finish the command (e.g. /model saves settings) before typing the next.
+                self.nextSlashCommand = .now() + 1.9
+                self.slashTyping = false
+                self.typeNextSlashCommand()
+            }
+        }
+    }
+
+    /// Text you typed in the agent's own input box ("❯ …"), not its dim placeholder or suggested prompt.
+    func inputHasDraft() -> Bool {
+        guard let snap = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)) else { return false }
+        let rows = Array(snap.rows.suffix(12))
+        // The input line is the last "❯" line drawn just under a horizontal rule.
+        guard let i = rows.lastIndex(where: { r in
+            let t = r.text.trimmingCharacters(in: .whitespaces)
+            return (t.hasPrefix("❯") || t.hasPrefix(">"))
+        }), i > 0, rows[i - 1].text.contains("──") else { return false }
+        var afterGlyph = false
+        for cell in rows[i].cells {
+            if !afterGlyph { if cell.text == "❯" || cell.text == ">" { afterGlyph = true }; continue }
+            guard !cell.text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            let style = cell.attribute.style
+            if style.contains(.dim) || style.contains(.inverse) || style.contains(.invisible) { continue }
+            if Self.isGray(cell.attribute.fg) { continue }
+            return true
+        }
+        return false
+    }
+
+    /// Greys used for placeholders and suggestions (bright black, or an r≈g≈b mid grey).
+    private static func isGray(_ c: Attribute.Color) -> Bool {
+        switch c {
+        case .ansi256(let code): return code == 8 || (232...250).contains(code)
+        case .trueColor(let r, let g, let b):
+            let (lo, hi) = (min(r, g, b), max(r, g, b))
+            return hi - lo < 16 && (70...180).contains(Int(hi))
+        default: return false
         }
     }
 

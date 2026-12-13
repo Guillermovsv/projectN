@@ -18,6 +18,9 @@ struct PromptInput: NSViewRepresentable {
     var onKey: (Key) -> Bool = { _ in false }
     /// A drag the owner takes instead of the text view (true = taken).
     var onDrop: DropHandler? = nil
+    /// Hands the owner a way to type text at this view's cursor (given again when it's focused, so with several
+    /// views of one draft the last one used gets it).
+    var onAttach: (@escaping (String) -> Bool) -> Void = { _ in }
 
     struct DropHandler {
         var takes: (NSPasteboard) -> Bool
@@ -57,6 +60,7 @@ struct PromptInput: NSViewRepresentable {
         tv.placeholder = placeholder
         tv.string = text
         scroll.documentView = tv
+        context.coordinator.attach(tv)
         return scroll
     }
 
@@ -75,6 +79,30 @@ struct PromptInput: NSViewRepresentable {
         var parent: PromptInput
         var lastFocusTrigger = 0
         init(_ p: PromptInput) { parent = p; lastFocusTrigger = p.focusTrigger }
+
+        func attach(_ tv: NSTextView) {
+            parent.onAttach { [weak tv] s in
+                guard let tv, tv.window != nil else { return false }
+                Self.insert(s, into: tv)
+                return true
+            }
+        }
+
+        /// Types `s` at the cursor (replacing a selection), spaced from the words around it; undoable.
+        static func insert(_ s: String, into tv: NSTextView) {
+            let ns = tv.string as NSString
+            let r = tv.selectedRange()
+            let before = r.location > 0 ? ns.substring(with: NSRange(location: r.location - 1, length: 1)) : " "
+            let afterAt = r.location + r.length
+            let after = afterAt < ns.length ? ns.substring(with: NSRange(location: afterAt, length: 1)) : ""
+            let piece = (before.rangeOfCharacter(from: .whitespacesAndNewlines) == nil ? " " : "") + s
+                + (after.isEmpty || after.rangeOfCharacter(from: .whitespacesAndNewlines) == nil ? " " : "")
+            guard tv.shouldChangeText(in: r, replacementString: piece) else { return }
+            tv.replaceCharacters(in: r, with: piece)
+            tv.didChangeText()
+            tv.setSelectedRange(NSRange(location: r.location + (piece as NSString).length, length: 0))
+            tv.scrollRangeToVisible(tv.selectedRange())
+        }
 
         func textDidChange(_ n: Notification) {
             guard let tv = n.object as? NSTextView else { return }
@@ -141,7 +169,7 @@ struct PromptInput: NSViewRepresentable {
 
         override func becomeFirstResponder() -> Bool {
             let ok = super.becomeFirstResponder()
-            if ok { coordinator?.parent.onFocus() }
+            if ok { coordinator?.attach(self); coordinator?.parent.onFocus() }
             return ok
         }
 
