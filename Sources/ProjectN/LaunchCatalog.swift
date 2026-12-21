@@ -13,12 +13,14 @@ enum LaunchCatalog {
 
     // MARK: Claude
 
-    /// Explicit model versions (IDs as Claude Code knows them), newest first.
-    static let claudeModels: [Choice] = [
+    /// Known at build time: only used until the account's own list has been read once (see `ModelCatalog`).
+    static let builtInClaudeModels: [Choice] = [
         Choice(value: "claude-fable-5-2", label: "Fable 5.2", detail: "Most capable"),
-        Choice(value: "claude-opus-5-5", label: "Opus 5.5"),
-        Choice(value: "claude-sonnet-5-5", label: "Sonnet 5.5"),
+        Choice(value: "claude-opus-5-6", label: "Opus 5.6"),
+        Choice(value: "claude-sonnet-5-6", label: "Sonnet 5.6"),
         Choice(value: "claude-haiku-5-5", label: "Haiku 5.5", detail: "Fastest"),
+        Choice(value: "claude-opus-5-5", label: "Opus 5.5", older: true),
+        Choice(value: "claude-sonnet-5-5", label: "Sonnet 5.5", older: true),
         Choice(value: "claude-fable-5-1", label: "Fable 5.1", older: true),
         Choice(value: "claude-fable-5", label: "Fable 5", older: true),
         Choice(value: "claude-opus-5", label: "Opus 5", older: true),
@@ -31,17 +33,81 @@ enum LaunchCatalog {
         Choice(value: "claude-haiku-4-5", label: "Haiku 4.5", older: true),
     ]
 
-    /// Claude Code's aliases point at the latest version of each family.
-    static let claudeAliases: [String: String] = [
-        "fable": "claude-fable-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
-    ]
+    /// What the Claude menus offer: the newest version of each family first, the rest marked `older`.
+    struct ClaudeMenu {
+        var models: [Choice]
+        /// Claude Code's aliases ("opus") point at the latest version of each family.
+        var aliases: [String: String]
+        /// Efforts per model id; an empty list = the model has no effort setting.
+        var efforts: [String: [String]]
+        var allEfforts: [String]
+
+        static let builtIn = ClaudeMenu(models: builtInClaudeModels, efforts: [:])
+
+        private init(models: [Choice], efforts: [String: [String]]) {
+            self.models = models
+            self.efforts = efforts
+            aliases = Dictionary(models.filter { !$0.older }.map {
+                (ModelCatalog.familyAndVersion($0.value).0.replacingOccurrences(of: "claude-", with: ""), $0.value)
+            }, uniquingKeysWith: { a, _ in a })
+            allEfforts = knownClaudeEfforts
+            for e in models.flatMap({ efforts[$0.value] ?? [] }) where !allEfforts.contains(e) { allEfforts.append(e) }
+        }
+
+        init(listing: [ModelCatalog.Model]) {
+            let newest = ModelCatalog.featured(listing, limit: .max)
+            let details = ["claude-fable": "Most capable", "claude-haiku": "Fastest"]
+            func choice(_ m: ModelCatalog.Model, older: Bool) -> Choice {
+                let label = m.label.hasPrefix("Claude ") ? String(m.label.dropFirst("Claude ".count)) : m.label
+                return Choice(value: undatedClaudeModel(m.id), label: label,
+                              detail: older ? nil : details[ModelCatalog.familyAndVersion(m.id).0], older: older)
+            }
+            self.init(models: newest.map { choice($0, older: false) }
+                        + listing.filter { !newest.contains($0) }.map { choice($0, older: true) },
+                      efforts: Dictionary(listing.map { (undatedClaudeModel($0.id), $0.efforts) }, uniquingKeysWith: { a, _ in a }))
+        }
+    }
+
+    private static let claudeMenuLock = NSLock()
+    nonisolated(unsafe) private static var currentClaudeMenu = ClaudeMenu.builtIn
+
+    /// Set by `ModelCatalog.shared` whenever it has a newer list. Read from views and background code alike.
+    static var claudeMenu: ClaudeMenu {
+        get { claudeMenuLock.withLock { currentClaudeMenu } }
+        set { claudeMenuLock.withLock { currentClaudeMenu = newValue } }
+    }
+
+    static var claudeModels: [Choice] { claudeMenu.models }
+
+    /// "claude-haiku-4-5-20251001" → "claude-haiku-4-5", the id Claude Code and saved panes use. Ids with only a
+    /// major version keep their date ("claude-opus-4-20250514" has no undated "claude-opus-4").
+    static func undatedClaudeModel(_ id: String) -> String {
+        guard ModelCatalog.familyAndVersion(id).1.count >= 2 else { return id }
+        return id.replacingOccurrences(of: "-[0-9]{8}$", with: "", options: .regularExpression)
+    }
 
     static func normalizeClaudeModel(_ m: String) -> String {
         let base = m.replacingOccurrences(of: "[1m]", with: "")
-        return claudeAliases[base.lowercased()] ?? base
+        return claudeMenu.aliases[base.lowercased()] ?? base
     }
 
-    static let claudeEfforts = ["low", "medium", "high", "xhigh", "max"]
+    /// Effort levels in order, low → high. Levels the account's list adds later go after them.
+    static let knownClaudeEfforts = ["low", "medium", "high", "xhigh", "max"]
+    static var claudeEfforts: [String] { claudeMenu.allEfforts }
+
+    /// Efforts `model` accepts (all of them when the model isn't in the list).
+    static func claudeEfforts(for model: String?) -> [String] {
+        let menu = claudeMenu
+        return model.flatMap { menu.efforts[undatedClaudeModel($0)] } ?? menu.allEfforts
+    }
+
+    /// `effort` if it's supported, else the closest supported level below it, else the lowest one.
+    static func closestEffort(_ effort: String, in supported: [String]) -> String {
+        guard !supported.isEmpty, !supported.contains(effort) else { return effort }
+        let order = claudeEfforts
+        guard let i = order.firstIndex(of: effort) else { return supported.contains("medium") ? "medium" : supported[0] }
+        return order[..<i].last { supported.contains($0) } ?? supported[0]
+    }
 
     static let claudePermissions: [Choice] = [
         Choice(value: "manual", label: "Ask", detail: "Ask before edits and commands"),
@@ -151,6 +217,11 @@ enum LaunchCatalog {
         return cursorFallback
     }
 
+    /// Reads Cursor's list again, only if something has already asked for it (it starts the CLI).
+    static func refreshCursorModelsIfUsed(settings: AppSettings) {
+        if cursorCache != nil { refreshCursorModels(settings: settings) }
+    }
+
     /// Reads the account's model list in the background (the CLI talks to Cursor's servers).
     static func refreshCursorModels(settings: AppSettings) {
         guard !cursorLoading else { return }
@@ -159,7 +230,10 @@ enum LaunchCatalog {
             let out = runCursor(["models"], settings: settings, timeout: 20) ?? ""
             let models = parseCursorModels(out)
             DispatchQueue.main.async {
-                if !models.isEmpty { cursorCache = models }
+                if !models.isEmpty, models != cursorCache {
+                    cursorCache = models
+                    ModelCatalog.shared.objectWillChange.send()   // redraw open menus
+                }
                 cursorLoading = false
             }
         }
@@ -310,8 +384,10 @@ enum LaunchCatalog {
 
     // MARK: Picking by name (Assistant)
 
-    static let claudeModelChoices = claudeModels
-        + claudeAliases.map { Choice(value: $0.value, label: $0.key) }.sorted { $0.label < $1.label }
+    static var claudeModelChoices: [Choice] {
+        let menu = claudeMenu
+        return menu.models + menu.aliases.map { Choice(value: $0.value, label: $0.key) }.sorted { $0.label < $1.label }
+    }
 
     /// Models a pane of `tool` can be opened with, as (id, spoken name). Claude also answers to its family names
     /// ("opus" = the newest Opus).
@@ -327,7 +403,7 @@ enum LaunchCatalog {
     /// Efforts a pane of `tool` (with `model`) accepts; empty = no effort setting.
     static func efforts(for tool: Tool, model: String?, settings: AppSettings) -> [String] {
         switch tool {
-        case .claude: return claudeEfforts
+        case .claude: return claudeEfforts(for: model)
         case .codex:
             let models = codexModels(settings: settings)
             let m = model ?? explicit(settings.codexDefaults, tool: .codex, settings: settings).model
@@ -339,7 +415,7 @@ enum LaunchCatalog {
 
     static func modelLabel(_ value: String, tool: Tool) -> String {
         switch tool {
-        case .claude: return claudeModels.first { $0.value == value }?.label ?? value
+        case .claude: return claudeModels.first { $0.value == undatedClaudeModel(value) }?.label ?? value
         case .cursor: return value == "auto" ? "Auto" : value
         default: return value
         }

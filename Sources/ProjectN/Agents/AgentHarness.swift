@@ -200,7 +200,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.tick() } }
         t.resume()
         monitor = t
-        if refreshModels { catalog.refresh() }
+        if refreshModels { catalog.start { [weak store] in store?.settings ?? AppSettings() } }
     }
 
     func observe(_ key: String, _ handler: @escaping (AgentTask, Event) -> Void) { observers[key] = handler }

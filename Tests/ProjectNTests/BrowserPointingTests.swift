@@ -12,7 +12,7 @@ struct BrowserPointingTests {
     @Test func markFromPagePayload() throws {
         let m = try #require(BrowserMark.from(payload("element"), number: 3, tabID: UUID()))
         #expect(m.kind == .element)
-        #expect(m.chipText == "3 · <h1.hero__title>")
+        #expect(m.token == "[3: <h1.hero__title>]")
         #expect(m.contents == ["attributes: href=\"/\""])
         #expect(BrowserMark.from(["id": "x", "kind": "bogus"], number: 1, tabID: UUID()) == nil)
     }

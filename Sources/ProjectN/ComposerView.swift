@@ -402,6 +402,8 @@ private struct Chip: View {
 /// Claude applies model/effort live (/model, /effort); permissions and Codex changes restart + resume the pane.
 struct LaunchOptionMenus: View {
     @EnvironmentObject var store: Store
+    /// Redraws the menus when a newer model list arrives.
+    @ObservedObject private var catalog = ModelCatalog.shared
     let pane: Pane
     let workspaceID: UUID
     var compact = false
@@ -438,7 +440,7 @@ struct LaunchOptionMenus: View {
                     }
                 }
             }
-            if pane.tool != .cursor {
+            if pane.tool != .cursor, !efforts.isEmpty {
                 menu(icon: "gauge.with.dots.needle.50percent", value: s.effort, help: "Effort") {
                     ForEach(efforts, id: \.self) { e in item(e, o.effort == e) { set { $0.effort = e } } }
                 }
@@ -460,14 +462,15 @@ struct LaunchOptionMenus: View {
         case .cursor: list = LaunchCatalog.cursorModels(settings: store.settings)
         default: list = LaunchCatalog.codexModels(settings: store.settings).map { LaunchCatalog.Choice(value: $0.slug, label: $0.slug) }
         }
-        if let m = o.model, !list.contains(where: { $0.value == m }) { list.insert(LaunchCatalog.Choice(value: m, label: m), at: 0) }
+        if let m = o.model, !list.contains(where: { $0.value == (pane.tool == .claude ? LaunchCatalog.undatedClaudeModel(m) : m) }) { list.insert(LaunchCatalog.Choice(value: m, label: m), at: 0) }
         return list
     }
 
     private var efforts: [String] {
         var list: [String]
         if pane.tool == .claude {
-            list = LaunchCatalog.claudeEfforts
+            list = LaunchCatalog.claudeEfforts(for: o.model)
+            if list.isEmpty { return [] }   // this model has no effort setting
         } else {
             let e = LaunchCatalog.codexModels(settings: store.settings).first { $0.slug == o.model }?.efforts ?? []
             list = e.isEmpty ? ["low", "medium", "high", "xhigh"] : e
@@ -485,7 +488,10 @@ struct LaunchOptionMenus: View {
     private func chooseModel(_ value: String) {
         set { x in
             x.model = value
-            // Keep the effort valid for the newly chosen Codex model.
+            // Keep the effort valid for the newly chosen model.
+            if pane.tool == .claude, let e = x.effort {
+                x.effort = LaunchCatalog.closestEffort(e, in: LaunchCatalog.claudeEfforts(for: value))
+            }
             if pane.tool == .codex,
                let m = LaunchCatalog.codexModels(settings: store.settings).first(where: { $0.slug == value }),
                !m.efforts.isEmpty, let e = x.effort, !m.efforts.contains(e) {

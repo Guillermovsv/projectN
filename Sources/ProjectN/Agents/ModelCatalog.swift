@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// The models (and the efforts each supports) that a runtime can actually use right now.
@@ -5,7 +6,11 @@ import Foundation
 /// - Claude Code: `GET /v1/models` with the login Claude Code keeps in the Keychain (same credential and host
 ///   as the usage meter: only sent to api.anthropic.com). Each model reports which effort levels it supports.
 ///   Cached in ~/.projectn/agents/claude-models.json; the built-in catalog is only a fallback when offline.
-/// - Codex CLI: Codex's own `models_cache.json` (slug + supported reasoning levels), already used by panes.
+/// - Codex CLI: Codex's own `models_cache.json` (slug + supported reasoning levels), re-read when Codex changes it.
+/// - Cursor: `cursor-agent models`.
+///
+/// `shared` also feeds `LaunchCatalog.claudeMenu` (the chat box menus, the Assistant, dictation), and `start`
+/// keeps everything current while ProjectN stays open.
 @MainActor
 final class ModelCatalog: ObservableObject {
     struct Model: Codable, Hashable, Identifiable {
@@ -24,19 +29,56 @@ final class ModelCatalog: ObservableObject {
         var error: String?
     }
 
-    static let shared = ModelCatalog()
+    static let shared = ModelCatalog(feedsMenus: true)
 
-    @Published private(set) var claude = Listing(models: [], source: .none)
+    @Published private(set) var claude = Listing(models: [], source: .none) { didSet { updateMenus() } }
     @Published private(set) var refreshing = false
 
     private var cacheURL: URL { AgentStore.dir.appendingPathComponent("claude-models.json") }
 
-    init() {
+    /// Only `shared` changes the app-wide menus (tests make their own catalogs).
+    private let feedsMenus: Bool
+    private var lastRefresh: Date?
+    private var timer: Timer?
+    private var activation: NSObjectProtocol?
+
+    init(feedsMenus: Bool = false) {
+        self.feedsMenus = feedsMenus
         if let cached = AppHome.load(Listing.self, from: cacheURL), !cached.models.isEmpty {
             claude = Listing(models: cached.models, source: .cache, fetchedAt: cached.fetchedAt)
         } else {
             claude = Self.builtInClaude()
         }
+        updateMenus()   // property observers don't run during init
+    }
+
+    private func updateMenus() {
+        guard feedsMenus, claude.source == .live || claude.source == .cache, !claude.models.isEmpty else { return }
+        LaunchCatalog.claudeMenu = LaunchCatalog.ClaudeMenu(listing: claude.models)
+    }
+
+    /// Reads the lists now, every half hour, and when you come back to ProjectN after a while, so new models show
+    /// up without restarting or updating the app.
+    func start(settings: @escaping @MainActor () -> AppSettings) {
+        guard timer == nil else { return }
+        refresh()
+        let update: @MainActor (TimeInterval) -> Void = { [weak self] age in
+            guard let self, self.isStale(after: age) else { return }
+            self.refresh()
+            LaunchCatalog.refreshCursorModelsIfUsed(settings: settings())
+        }
+        let t = Timer(timeInterval: 30 * 60, repeats: true) { _ in MainActor.assumeIsolated { update(60) } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { update(10 * 60) }
+        }
+    }
+
+    /// After a failed read (offline, expired login) a minute is enough to try again.
+    private func isStale(after age: TimeInterval) -> Bool {
+        guard let lastRefresh else { return true }
+        return Date().timeIntervalSince(lastRefresh) >= (claude.error == nil ? age : min(age, 60))
     }
 
     func listing(for runtime: AgentRuntime, settings: AppSettings) -> Listing {
@@ -55,8 +97,18 @@ final class ModelCatalog: ObservableObject {
     }
 
     func model(_ id: String, runtime: AgentRuntime, settings: AppSettings) -> Model? {
-        let id = runtime == .claudeCode ? LaunchCatalog.normalizeClaudeModel(id) : id
-        return listing(for: runtime, settings: settings).models.first { $0.id == id }
+        let models = listing(for: runtime, settings: settings).models
+        let id = runtime == .claudeCode ? Self.claudeID(id, in: models) : id
+        return models.first { $0.id == id }
+    }
+
+    /// The id in `models` that `name` stands for: an alias ("opus" = the newest Opus there) or an id saved
+    /// without its date. Anything else is returned as it is.
+    nonisolated static func claudeID(_ name: String, in models: [Model]) -> String {
+        let base = name.replacingOccurrences(of: "[1m]", with: "")
+        if let m = featured(models, limit: .max).first(where: { familyAndVersion($0.id).0 == "claude-" + base.lowercased() }) { return m.id }
+        if models.contains(where: { $0.id == base }) { return base }
+        return models.first { LaunchCatalog.undatedClaudeModel($0.id) == base }?.id ?? base
     }
 
     /// The newest model of each family (at most `limit`): what the picker shows before "More models".
@@ -101,6 +153,7 @@ final class ModelCatalog: ObservableObject {
     func refresh() {
         guard !refreshing else { return }
         refreshing = true
+        lastRefresh = Date()
         Task {
             let result = await Self.fetchClaude()
             switch result {
@@ -115,7 +168,7 @@ final class ModelCatalog: ObservableObject {
     }
 
     private static func builtInClaude() -> Listing {
-        let models = LaunchCatalog.claudeModels.map { Model(id: $0.value, label: $0.label, efforts: LaunchCatalog.claudeEfforts) }
+        let models = LaunchCatalog.builtInClaudeModels.map { Model(id: $0.value, label: $0.label, efforts: LaunchCatalog.knownClaudeEfforts) }
         return Listing(models: models, source: .builtIn, error: "Using the built-in list until the live list loads.")
     }
 
@@ -151,9 +204,12 @@ final class ModelCatalog: ObservableObject {
             let effort = (m["capabilities"] as? [String: Any])?["effort"] as? [String: Any]
             var efforts: [String] = []
             if (effort?["supported"] as? Bool) == true {
-                efforts = LaunchCatalog.claudeEfforts.filter { ((effort?[$0] as? [String: Any])?["supported"] as? Bool) == true }
+                let supported = (effort ?? [:]).filter { ($0.value as? [String: Any])?["supported"] as? Bool == true }.map(\.key)
+                // Levels newer than this build are kept too, after the known ones.
+                efforts = LaunchCatalog.knownClaudeEfforts.filter(supported.contains)
+                    + supported.filter { !LaunchCatalog.knownClaudeEfforts.contains($0) }.sorted()
             }
-            let label = (m["display_name"] as? String) ?? LaunchCatalog.claudeModels.first { $0.value == id }?.label ?? id
+            let label = (m["display_name"] as? String) ?? LaunchCatalog.builtInClaudeModels.first { $0.value == id }?.label ?? id
             return Model(id: id, label: label, efforts: efforts)
         }
     }
@@ -174,7 +230,7 @@ extension ModelCatalog {
             return .failure(.invalidRuntime("\(profile.runtime.label) can't use provider \(profile.provider.label)."))
         }
         let listing = self.listing(for: profile.runtime, settings: settings)
-        let requested = profile.runtime == .claudeCode ? LaunchCatalog.normalizeClaudeModel(profile.model) : profile.model
+        let requested = profile.runtime == .claudeCode ? Self.claudeID(profile.model, in: listing.models) : profile.model
         guard !requested.isEmpty else { return .failure(.modelUnavailable(model: "(none)", available: listing.models.map(\.id))) }
         var res = ModelResolution(model: requested, effort: profile.effort)
         if profile.runtime == .cursorCLI { return .success(ModelResolution(model: requested, effort: nil)) }

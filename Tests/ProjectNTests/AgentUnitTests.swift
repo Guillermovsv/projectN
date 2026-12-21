@@ -342,6 +342,30 @@ struct AgentUnitTests {
         if case .failure(.invalidRuntime) = catalog.resolve(p, settings: AppSettings()) {} else { Issue.record("expected invalidRuntime") }
     }
 
+    /// A model released after this build shows up in the chat box menus, with its own efforts, from the live list alone.
+    @Test func chatMenusFollowTheLiveClaudeList() {
+        let json = #"""
+        {"data":[{"id":"claude-opus-9-1","display_name":"Claude Opus 9.1","capabilities":{"effort":{"supported":true,"low":{"supported":true},"max":{"supported":true},"ultra":{"supported":true}}}},
+                 {"id":"claude-nova-1","display_name":"Claude Nova 1","capabilities":{"effort":{"supported":true,"high":{"supported":true}}}},
+                 {"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","capabilities":{"effort":{"supported":true,"low":{"supported":true},"high":{"supported":true}}}},
+                 {"id":"claude-haiku-4-5-20251001","display_name":"Claude Haiku 4.5","capabilities":{"effort":{"supported":false}}}]}
+        """#
+        let models = ModelCatalog.parseClaudeModels(Data(json.utf8))
+        let menu = LaunchCatalog.ClaudeMenu(listing: models)
+        #expect(menu.models.filter { !$0.older }.map(\.label) == ["Opus 9.1", "Haiku 4.5", "Nova 1"])
+        #expect(menu.models.filter(\.older).map(\.value) == ["claude-opus-5-6"])
+        #expect(menu.aliases["opus"] == "claude-opus-9-1" && menu.aliases["nova"] == "claude-nova-1")
+        #expect(menu.efforts["claude-opus-9-1"] == ["low", "max", "ultra"])
+        #expect(menu.efforts["claude-haiku-4-5"] == [])   // saved panes use the undated id
+        #expect(menu.allEfforts == ["low", "medium", "high", "xhigh", "max", "ultra"])
+        #expect(ModelCatalog.claudeID("opus", in: models) == "claude-opus-9-1")
+        #expect(ModelCatalog.claudeID("claude-haiku-4-5", in: models) == "claude-haiku-4-5-20251001")
+        #expect(LaunchCatalog.undatedClaudeModel("claude-opus-4-20250514") == "claude-opus-4-20250514")
+        #expect(LaunchCatalog.closestEffort("max", in: ["low", "high"]) == "high")
+        #expect(LaunchCatalog.closestEffort("low", in: ["medium", "high"]) == "medium")
+        #expect(LaunchCatalog.closestEffort("high", in: []) == "high")
+    }
+
     @Test func auditLogRedactsTokens() {
         #expect(AuditLog.redact("token xoxb-123-abc and xapp-1-A-2 sk-ant-abcdef") == "token [REDACTED] and [REDACTED] [REDACTED]")
     }

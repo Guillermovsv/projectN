@@ -31,11 +31,11 @@ struct AssistantCommandsTests {
     }
 
     @Test func panesWithModelEffortAndPrompt() {
-        #expect(parse("pon un claude en opus low") == .newPane(PaneRequest(tool: .claude, model: "claude-opus-5-5", effort: "low")))
+        #expect(parse("pon un claude en opus low") == .newPane(PaneRequest(tool: .claude, model: "claude-opus-5-6", effort: "low")))
         #expect(parse("abre cinco claude en Opus 5.5 low")
                 == .newPane(PaneRequest(tool: .claude, count: 5, model: "claude-opus-5-5", effort: "low")))
         #expect(parse("abre 3 claudes en sonnet con esfuerzo alto en web shop que revisen el Login.")
-                == .newPane(PaneRequest(tool: .claude, project: shop, count: 3, model: "claude-sonnet-5-5", effort: "high",
+                == .newPane(PaneRequest(tool: .claude, project: shop, count: 3, model: "claude-sonnet-5-6", effort: "high",
                                         prompt: "revisen el Login.")))
         #expect(parse("abre dos claude en opus cinco punto cinco extra alto")
                 == .newPane(PaneRequest(tool: .claude, count: 2, model: "claude-opus-5-5", effort: "xhigh")))
@@ -520,11 +520,11 @@ struct AssistantPaneExecutionTests {
         assistant.attach(store: store, harness: harness, panel: panel, nav: nav)
 
         assistant.handle("change Ada to Sonnet low")
-        #expect(store.pane(ada.id, in: workspace.id)?.1.launchOptions == .init(model: "claude-sonnet-5-5", effort: "low", permission: "plan"))
+        #expect(store.pane(ada.id, in: workspace.id)?.1.launchOptions == .init(model: "claude-sonnet-5-6", effort: "low", permission: "plan"))
         assistant.handle("set Ken effort to medium")
         #expect(store.pane(ken.id, in: workspace.id)?.1.launchOptions == .init(model: "gpt-test", effort: "medium", permission: "read-only"))
         assistant.handle("change Ada to Opus 999")
-        #expect(store.pane(ada.id, in: workspace.id)?.1.model == "claude-sonnet-5-5")
+        #expect(store.pane(ada.id, in: workspace.id)?.1.model == "claude-sonnet-5-6")
         assistant.handle("set Ken effort to max")
         #expect(store.pane(ken.id, in: workspace.id)?.1.effort == "medium")
         #expect(store.runtimes.isEmpty) // Stopped panes stay stopped; no message is sent to a CLI.
