@@ -9,6 +9,7 @@ import Foundation
 ///     secrets.json    API keys + integration tokens (0600; replaces the Keychain, which re-asked after every update)
 ///     mcp.json        MCP servers ({"mcpServers": {...}}) shared by Claude & Codex sessions
 ///     mcp/            npm prefix where MCP server packages get installed
+///     backups/        copies of your agents, of the files above before each new version, and of any that got damaged
 ///     bin/            your own scripts; added to PATH in every session
 ///     claude/         CLAUDE_CONFIG_DIR when "isolate Claude config" is on
 ///     codex/          CODEX_HOME when "isolate Codex home" is on
@@ -45,6 +46,7 @@ enum AppHome {
     static var handoffsDir: URL { root.appendingPathComponent("handoffs") }
 
     static func bootstrap() {
+        _ = VersionBackup.once
         let fm = FileManager.default
         for dir in [root, mcpDir, binDir, scrollbackDir, handoffsDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -75,7 +77,20 @@ enum AppHome {
 
     static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder.app.decode(T.self, from: data)
+        if let value = try? JSONDecoder.app.decode(T.self, from: data) { return value }
+        keepDamaged(url)
+        return nil
+    }
+
+    /// Your own files: whoever loads one that can't be read starts from defaults and saves them over it, so a copy
+    /// is kept first (backups/damaged, the last one of each).
+    private static func keepDamaged(_ url: URL) {
+        guard url.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL else { return }
+        let dir = root.appendingPathComponent("backups/damaged")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let to = dir.appendingPathComponent(url.lastPathComponent)
+        try? FileManager.default.removeItem(at: to)
+        try? FileManager.default.copyItem(at: url, to: to)
     }
 
     static func save<T: Encodable>(_ value: T, to url: URL) {

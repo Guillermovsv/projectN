@@ -15,6 +15,9 @@ final class AssistantBrain: @unchecked Sendable {
     private var input: FileHandle?
     private var key = ""                 // model + system prompt it was started with
     private var turns = 0
+    private var knows: String?           // the last app state this session was told
+    /// The CLI to run (tests replace it).
+    var locate: () -> String? = { Enhancer.locate(.claude, override: NVoiceSettings.shared.claudePath) }
     private var buffer = Data()
     private var errTail = ""
     private var idle: DispatchWorkItem?
@@ -32,7 +35,8 @@ final class AssistantBrain: @unchecked Sendable {
     }
 
     /// Asks one question; `onText` gets the answer as it's written (main thread). Cancelling stops it.
-    func ask(_ text: String, model: String, system: String, timeout: TimeInterval = 60,
+    /// `state` (what ProjectN looks like) is sent only when it changed since the session's last question.
+    func ask(_ text: String, state: String = "", model: String, system: String, timeout: TimeInterval = 60,
              onText: @escaping (String) -> Void) async throws -> String {
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -43,7 +47,9 @@ final class AssistantBrain: @unchecked Sendable {
                     do { try self.ensure(model: model, system: system) } catch { cont.resume(throwing: error); return }
                     self.current = Ask(id: id, onText: onText, done: { cont.resume(with: $0) })
                     self.idle?.cancel()
-                    let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": text]]
+                    let news = state.isEmpty ? "" : (state == self.knows ? "ProjectN: nothing changed since your last answer's state." : state) + "\n\n"
+                    self.knows = state
+                    let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": news + text]]
                     guard var line = try? JSONSerialization.data(withJSONObject: msg) else { return }
                     line.append(0x0A)
                     self.input?.write(line)
@@ -66,7 +72,7 @@ final class AssistantBrain: @unchecked Sendable {
         let k = model + "\u{1}" + system
         if let p = proc, p.isRunning, key == k, turns < Self.maxTurns { return false }
         stop()
-        guard let bin = Enhancer.locate(.claude, override: NVoiceSettings.shared.claudePath) else {
+        guard let bin = locate() else {
             throw EnhancerError.cliNotFound("claude")
         }
         let p = Process()
@@ -101,7 +107,7 @@ final class AssistantBrain: @unchecked Sendable {
             }
         }
         try p.run()
-        proc = p; input = inp.fileHandleForWriting; key = k; turns = 0; buffer = Data(); errTail = ""
+        proc = p; input = inp.fileHandleForWriting; key = k; turns = 0; knows = nil; buffer = Data(); errTail = ""
         scheduleIdle()
         return true
     }
@@ -124,6 +130,11 @@ final class AssistantBrain: @unchecked Sendable {
                 let ask = current!
                 current = nil
                 turns += 1
+                // Full: replace it now, while you listen to the answer, not when you ask the next one (~3 s).
+                if turns >= Self.maxTurns {
+                    let parts = key.components(separatedBy: "\u{1}")
+                    if parts.count == 2 { _ = try? ensure(model: parts[0], system: parts[1]) }
+                }
                 scheduleIdle()
                 if obj["is_error"] as? Bool == true {
                     ask.done(.failure(EnhancerError.failed("claude: \(obj["result"] as? String ?? "error")")))

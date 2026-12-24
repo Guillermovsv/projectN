@@ -95,6 +95,8 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     var transcriptSize: [UUID: UInt64] = [:]
     /// Where each running task's transcript was parsed up to (so a read only parses what was appended).
     var transcriptCursors: [UUID: TranscriptReader.Cursor] = [:]
+    /// Results each coordinator task already got from `wait_for_tasks`.
+    var resultsGiven: [UUID: Set<UUID>] = [:]
     /// Copies of a project being made for a queued task, and since when.
     var preparingCopies: [UUID: Date] = [:]
     var lastCopyTidy = Date.distantPast
@@ -119,12 +121,37 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     /// How long a pane may take to appear after a launch request.
     var launchGrace: TimeInterval = 45
 
-    init(catalog: ModelCatalog? = nil) {
+    let profileStore: AgentProfileStore
+    /// Agents you deleted since launch: the only ones a save may drop from the file.
+    private var removedAgents = Set<UUID>()
+    /// Your agents came back from a backup on this launch (shown in the Agents view until dismissed).
+    @Published var recoveryNotice: String?
+
+    init(catalog: ModelCatalog? = nil, profileStore: AgentProfileStore = AgentProfileStore()) {
+        _ = VersionBackup.once
         AgentStore.bootstrap()
         self.catalog = catalog ?? .shared
-        var policy = AgentStore.loadPolicy()
-        if var saved = AgentStore.loadProfiles() {
-            var changed = false
+        self.profileStore = profileStore
+        var policy = AgentPolicy()
+        var found: [AgentProfile]?
+        var recovered = false
+        switch profileStore.load() {
+        case .saved(let f):
+            found = f.agents
+            policy = f.policy ?? policy
+        case .recovered(let f, let from, let why):
+            found = f.agents
+            policy = f.policy ?? policy
+            recovered = true
+            if !f.agents.isEmpty {
+                recoveryNotice = "Restored \(f.agents.count) agent\(f.agents.count == 1 ? "" : "s") from the backup of "
+                    + "\(from.formatted(date: .abbreviated, time: .shortened)): \(why)."
+            }
+            AuditLog.record("agents.recovered", ["agents": f.agents.map(\.name).joined(separator: ", "), "why": why])
+        case .fresh: break
+        }
+        if var saved = found {
+            var changed = recovered
             // Older installs started a new session per message; move them to per-project sessions once.
             if !policy.perProjectSessionsMigrated {
                 for i in saved.indices where saved[i].sessionPolicy == .alwaysNew { saved[i].sessionPolicy = .perProject }
@@ -159,7 +186,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
                 policy.copiesMigrated = true
                 changed = true
             }
-            if changed { AgentStore.saveProfiles(saved, policy: policy) }
+            if changed { profileStore.save(saved, policy: policy) }
             profiles = saved
         } else {
             // Fresh install: no agents yet. The Agents view offers the default pack (PM, Developer, QA, Verificador).
@@ -168,7 +195,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             policy.copiesMigrated = true
             policy.starterPackOffered = true
             profiles = []
-            AgentStore.saveProfiles([], policy: policy)
+            profileStore.save([], policy: policy)
         }
         self.policy = policy
         // Anything that was running when the app quit can't be followed any more: report it as interrupted.
@@ -220,6 +247,24 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
 
     func profile(_ id: UUID) -> AgentProfile? { profiles.first { $0.id == id } }
 
+    private func storeProfiles() {
+        let written = profileStore.save(profiles, policy: policy, removed: removedAgents)
+        if written.count != profiles.count { profiles = written }
+    }
+
+    /// Agents in the backups that you don't have now.
+    func restorableAgents() -> [AgentProfileStore.Restorable] { profileStore.restorable(notIn: profiles) }
+
+    /// Brings back a deleted agent as it was last saved.
+    func restoreAgent(_ a: AgentProfile) {
+        guard profile(a.id) == nil else { return }
+        removedAgents.remove(a.id)
+        profiles.append(a)
+        storeProfiles()
+        onProfilesChanged?()
+        AuditLog.record("agent.restored", ["agent": a.name])
+    }
+
     func saveProfile(_ incoming: AgentProfile) {
         var p = incoming
         // An editor opened before a scheduled run must not roll back that run's time (it would run again).
@@ -237,7 +282,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
             p.slackChannelName = stored.slackChannelName
         }
         if let i = profiles.firstIndex(where: { $0.id == p.id }) { profiles[i] = p } else { profiles.append(p) }
-        AgentStore.saveProfiles(profiles, policy: policy)
+        storeProfiles()
         onProfilesChanged?()
         AuditLog.record("agent.saved", ["agent": p.name, "model": p.model, "permission": p.permission.rawValue])
     }
@@ -258,8 +303,9 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     func deleteProfile(_ id: UUID) {
         guard let p = profile(id) else { return }
         for t in tasks where t.agentID == id && !t.status.isFinished { cancel(t.id) }
+        removedAgents.insert(id)
         profiles.removeAll { $0.id == id }
-        AgentStore.saveProfiles(profiles, policy: policy)
+        storeProfiles()
         onProfilesChanged?()
         AuditLog.record("agent.deleted", ["agent": p.name])
     }
@@ -280,7 +326,7 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
         profiles += added
         guard !added.isEmpty else { return [] }
         policy.starterPackOffered = false
-        AgentStore.saveProfiles(profiles, policy: policy)
+        storeProfiles()
         onProfilesChanged?()
         AuditLog.record("agents.starter_pack_added", ["agents": added.map(\.name).joined(separator: ", ")])
         return added
@@ -290,19 +336,19 @@ final class AgentHarness: ObservableObject, AgentCoordinating {
     func dismissStarterPack() {
         guard policy.starterPackOffered else { return }
         policy.starterPackOffered = false
-        AgentStore.saveProfiles(profiles, policy: policy)
+        storeProfiles()
         AuditLog.record("agents.starter_pack_dismissed")
     }
 
     func replaceProfileQuietly(_ p: AgentProfile) {
         guard let i = profiles.firstIndex(where: { $0.id == p.id }) else { return }
         profiles[i] = p
-        AgentStore.saveProfiles(profiles, policy: policy)
+        storeProfiles()
     }
 
     func savePolicy(_ p: AgentPolicy) {
         policy = p
-        AgentStore.saveProfiles(profiles, policy: p)
+        storeProfiles()
         AuditLog.record("policy.saved", ["gray": p.grayApprover.rawValue, "depth": String(p.maxDelegationDepth),
                                          "max_tasks": String(p.maxTasksPerRequest)])
     }

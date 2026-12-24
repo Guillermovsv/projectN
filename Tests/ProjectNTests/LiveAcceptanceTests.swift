@@ -14,7 +14,7 @@ struct LiveAcceptanceTests {
         _ = TestHome.url
         _ = NSApplication.shared
         AppHome.bootstrap()
-        for f in [AgentStore.profilesFile, AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
+        for f in [AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
             try? FileManager.default.removeItem(at: f)
         }
         var settings = AppSettings()
@@ -31,7 +31,7 @@ struct LiveAcceptanceTests {
         let project = store.addProject(url: repo)
         store.openProject(project)
 
-        let harness = AgentHarness()
+        let harness = AgentHarness(profileStore: TestHome.profileStore())
         if harness.profiles.isEmpty { harness.saveProfile(.projectManager()) }   // fresh install: no agents
         harness.attach(store, refreshModels: true)
         let deadline = Date().addingTimeInterval(20)
@@ -77,7 +77,7 @@ struct LiveAcceptanceTests {
         _ = TestHome.url
         _ = NSApplication.shared
         AppHome.bootstrap()
-        for f in [AgentStore.profilesFile, AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
+        for f in [AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
             try? FileManager.default.removeItem(at: f)
         }
         var settings = AppSettings()
@@ -96,7 +96,7 @@ struct LiveAcceptanceTests {
         let project = store.addProject(url: repo)
         store.openProject(project)
 
-        let harness = AgentHarness()
+        let harness = AgentHarness(profileStore: TestHome.profileStore())
         if harness.profiles.isEmpty { harness.saveProfile(.projectManager()) }   // fresh install: no agents
         harness.attach(store, refreshModels: true)
         var pm = try #require(harness.profiles.first)
@@ -166,7 +166,7 @@ struct LiveAcceptanceTests {
         _ = TestHome.url
         _ = NSApplication.shared
         AppHome.bootstrap()
-        for f in [AgentStore.profilesFile, AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
+        for f in [AgentStore.tasksFile, AgentStore.slackSeenFile, AgentStore.integrationsFile] {
             try? FileManager.default.removeItem(at: f)
         }
         var settings = AppSettings()
@@ -181,7 +181,7 @@ struct LiveAcceptanceTests {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let project = store.addProject(url: repo)
         store.openProject(project)
-        let harness = AgentHarness()
+        let harness = AgentHarness(profileStore: TestHome.profileStore())
         if harness.profiles.isEmpty { harness.saveProfile(.projectManager()) }   // fresh install: no agents
         harness.attach(store, refreshModels: true)
         var pm = try #require(harness.profiles.first)

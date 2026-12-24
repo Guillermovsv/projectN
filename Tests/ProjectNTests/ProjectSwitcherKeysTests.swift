@@ -34,7 +34,7 @@ struct ProjectSwitcherKeysTests {
         nav.switchMode(.workspaces)
         nav.openSwitcher()
         let root = ProjectSwitcherView().environmentObject(store)
-            .environmentObject(AgentHarness(catalog: ModelCatalog())).environmentObject(nav)
+            .environmentObject(AgentHarness(catalog: ModelCatalog(), profileStore: TestHome.profileStore())).environmentObject(nav)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -57,8 +57,15 @@ struct ProjectSwitcherKeysTests {
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: shot))
         }
-        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
-        try await waitUntil { editor.string == "Client Finder" }
+        // In a full run the main thread can be busy with other tests: the list may not have caught up at the first ⇥.
+        var nextTab = Date()
+        try await waitUntil {
+            if editor.string == "cli", Date() >= nextTab {
+                editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+                nextTab = Date().addingTimeInterval(1)
+            }
+            return editor.string == "Client Finder"
+        }
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitUntil { !nav.showSwitcher }
         #expect(store.selectedWorkspace?.projectIDs == [wanted.id])

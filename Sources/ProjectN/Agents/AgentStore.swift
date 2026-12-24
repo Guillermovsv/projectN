@@ -2,7 +2,8 @@ import Foundation
 
 /// Files of the agent system:
 ///
-///   ~/.projectn/agents.json            agent profiles (no credentials, safe to export)
+///   ~/.projectn/agents.json            agent profiles (no credentials, safe to export); see AgentProfileStore
+///   ~/.projectn/backups/agents/        its backups
 ///   ~/.projectn/agents/tasks.json      task history (last 500)
 ///   ~/.projectn/agents/audit.log       one JSON line per action/error (never contains tokens)
 ///   ~/.projectn/agents/claude-models.json  cached live model list
@@ -29,25 +30,6 @@ enum AgentStore {
         try? FileManager.default.createDirectory(at: exitDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-    }
-
-    struct ProfilesFile: Codable {
-        var version = 1
-        var agents: [AgentProfile]
-        var policy: AgentPolicy?
-    }
-
-    /// nil when the file doesn't exist yet (first run → seed the Project Manager).
-    static func loadProfiles() -> [AgentProfile]? {
-        AppHome.load(ProfilesFile.self, from: profilesFile)?.agents
-    }
-
-    static func loadPolicy() -> AgentPolicy {
-        AppHome.load(ProfilesFile.self, from: profilesFile)?.policy ?? AgentPolicy()
-    }
-
-    static func saveProfiles(_ agents: [AgentProfile], policy: AgentPolicy) {
-        AppHome.save(ProfilesFile(agents: agents, policy: policy), to: profilesFile)
     }
 
     /// Per-task generated files (MCP config); 0600, removed with the task history.
@@ -90,15 +72,23 @@ enum AgentStore {
     /// on ties), or the newest ones without a query. Kept small: whatever an agent reads stays in its context.
     static func searchProjectNotes(_ projectID: UUID, query: String, limit: Int = 12, maxChars: Int = 6000) -> (notes: [String], total: Int) {
         let all = projectNoteList(projectID)
-        let words = Set(query.folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 3 })
+        let words = NoteWords.query(query)
         var picked: [String]
         if words.isEmpty {
             picked = Array(all.suffix(limit).reversed())
         } else {
-            picked = all.enumerated().compactMap { i, n -> (Int, Int, String)? in
-                let f = n.folded
-                let hits = words.filter { f.contains($0) }.count
-                return hits > 0 ? (hits, i, n) : nil
+            // A word few notes have says more about what you're after than one that's in most of them.
+            let folded = all.map { n in (text: n.folded, words: NoteWords.split(n)) }
+            let weight = Dictionary(uniqueKeysWithValues: words.map { w in
+                (w, log(1 + Double(all.count) / Double(max(1, folded.filter { $0.text.contains(w) }.count))))
+            })
+            picked = all.enumerated().compactMap { i, n -> (Double, Int, String)? in
+                let score = words.reduce(0.0) { sum, w in
+                    guard folded[i].text.contains(w) else { return sum }
+                    // Inside another word ("ads" in "uploads") counts for less.
+                    return sum + weight[w]! * (folded[i].words.contains { $0.hasPrefix(w) } ? 1 : 0.4)
+                }
+                return score > 0 ? (score, i, n) : nil
             }
             .sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1 > $1.1 }
             .prefix(limit).map(\.2)
@@ -106,6 +96,39 @@ enum AgentStore {
         var used = 0
         picked = picked.prefix { used += $0.count; return used <= maxChars }
         return (picked, all.count)
+    }
+
+    /// Notes that seem to be about the same thing: most of the significant words of the shorter one are in both.
+    static func similarProjectNotes(_ projectID: UUID, to note: String, limit: Int = 3) -> [String] {
+        let mine = NoteWords.significant(note)
+        guard mine.count >= 3 else { return [] }
+        return projectNoteList(projectID).compactMap { n -> (Double, String)? in
+            let text = noteText(n)
+            guard text != note else { return nil }
+            let other = NoteWords.significant(text)
+            guard other.count >= 3 else { return nil }
+            let share = Double(mine.intersection(other).count) / Double(min(mine.count, other.count))
+            return share >= 0.6 ? (share, n) : nil
+        }
+        .sorted { $0.0 > $1.0 }.prefix(limit).map(\.1)
+    }
+
+    /// A note's line without its bullet and signature.
+    static func noteText(_ line: String) -> String {
+        line.replacingOccurrences(of: #"^- "#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #" _\([^()]*\)_$"#, with: "", options: .regularExpression)
+    }
+
+    /// The notes containing `text` (as an agent quotes the outdated one).
+    static func projectNotes(_ projectID: UUID, quoting text: String) -> [String] {
+        let q = noteText(text.trimmingCharacters(in: .whitespacesAndNewlines)).folded
+        return q.count < 10 ? [] : projectNoteList(projectID).filter { $0.folded.contains(q) }
+    }
+
+    /// Takes one note out (it was replaced by a newer one).
+    static func removeProjectNote(_ projectID: UUID, line: String) {
+        let kept = projectNotes(projectID).components(separatedBy: "\n").filter { $0.trimmingCharacters(in: .whitespaces) != line }
+        try? (kept.joined(separator: "\n") + "\n").write(to: notesFile(projectID), atomically: true, encoding: .utf8)
     }
 
     /// Adds one note (a bullet). Returns false for an empty note or one that's already there.
@@ -121,6 +144,35 @@ enum AgentStore {
         let text = (existing.isEmpty ? "" : existing + "\n") + line + "\n"
         try? text.write(to: notesFile(projectID), atomically: true, encoding: .utf8)
         return true
+    }
+}
+
+/// Words of project notes and of searches in them.
+enum NoteWords {
+    /// Say nothing about what a note is about (Spanish and English, folded).
+    private static let common: Set<String> = [
+        "que", "los", "las", "del", "una", "uno", "unos", "unas", "por", "para", "con", "sin", "sus", "son", "esta", "este", "esto",
+        "estan", "donde", "cual", "como", "cuando", "hay", "esa", "ese", "eso", "sobre", "entre", "desde", "hasta", "muy", "mas", "pero",
+        "the", "and", "for", "with", "from", "are", "was", "this", "that", "where", "which", "what", "how", "when", "has", "have", "not",
+        "into", "its", "all", "any", "can", "use",
+    ]
+
+    static func split(_ text: String) -> [String] {
+        text.folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    static func significant(_ text: String) -> Set<String> {
+        Set(split(text).filter { $0.count >= 3 && !common.contains($0) })
+    }
+
+    /// What to look for: significant words without their plural ("anuncios" also finds "anuncio").
+    static func query(_ text: String) -> Set<String> {
+        let words = significant(text)
+        let used = words.isEmpty ? Set(split(text).filter { $0.count >= 3 }) : words
+        return Set(used.map { w in
+            guard w.count >= 5, w.hasSuffix("s") else { return w }
+            return String(w.dropLast(w.count >= 7 && w.hasSuffix("es") ? 2 : 1))
+        })
     }
 }
 
@@ -355,7 +407,8 @@ enum PromptComposer {
               page, Sheet or Drive folder lives, IDs, URLs, decisions), search them with `project_notes(query)`.
             - When you learn a durable fact about this project (where something lives, URLs, IDs, MCP server names,
               conventions, decisions), save it with `save_project_note` — one fact per call, with links / IDs. Not a
-              log of what you did or changed (that goes in your answer). Never save secrets.
+              log of what you did or changed (that goes in your answer). If it corrects a note that is out of date, pass
+              that note's text in `replaces`. Never save secrets.
             """
         }
         if profile.permission == .readOnly {
@@ -398,7 +451,7 @@ enum PromptComposer {
               it fits your role or no agent fits.
             - Hands-on work goes to the agent whose role does it: building or changing websites (WordPress /
               Elementor pages), code and deployments go to the developer agent. Pick the agent that has the MCP
-              servers the work needs (`mcp_servers_in_this_project` in `list_agents`) and name the server in
+              servers the work needs (in `list_agents`: `mcp_servers_all_have`, plus each agent's own) and name it in
               `context`. A tool you lack is a reason to delegate, not to tell the user it can't be done.
             - When the user says someone else should do it ("pídele al developer…", "ask the SEO…", "que lo haga…"),
               delegate it with `delegate_task` — never hand the work back to the user.

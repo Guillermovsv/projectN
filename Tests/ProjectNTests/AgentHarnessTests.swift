@@ -76,7 +76,7 @@ struct AgentHarnessTests {
         _ = NSApplication.shared
         AppHome.bootstrap()
         let fm = FileManager.default
-        for f in [AgentStore.profilesFile, AgentStore.tasksFile, AgentStore.integrationsFile] {
+        for f in [AgentStore.tasksFile, AgentStore.integrationsFile] {
             try? fm.removeItem(at: f)
         }
         // Suites run in parallel and share this file: clear it once per run, not under another test's feet
@@ -116,7 +116,7 @@ struct AgentHarnessTests {
                      .init(id: "claude-sonnet-5-5", label: "Sonnet 5.5", efforts: ["low", "medium", "high"]),
                      .init(id: "claude-haiku-5-5", label: "Haiku 5.5", efforts: [])],
             source: .live))
-        let harness = AgentHarness(catalog: catalog)
+        let harness = AgentHarness(catalog: catalog, profileStore: TestHome.profileStore())
         // A fresh install has no agents (it offers the default pack); these suites talk to the pack's PM.
         if harness.profiles.isEmpty { harness.saveProfile(.projectManager()) }
         harness.attach(store, refreshModels: false)
@@ -169,8 +169,7 @@ struct AgentHarnessTests {
 
     @Test func freshInstallStartsWithoutAgentsAndOffersTheDefaultPack() async throws {
         AppHome.bootstrap()
-        try? FileManager.default.removeItem(at: AgentStore.profilesFile)
-        let harness = AgentHarness(catalog: ModelCatalog())
+        let harness = AgentHarness(catalog: ModelCatalog(), profileStore: TestHome.profileStore())
         #expect(harness.profiles.isEmpty)
         #expect(harness.offersStarterPack)
 
@@ -186,16 +185,14 @@ struct AgentHarnessTests {
         #expect(!harness.offersStarterPack)   // the offer doesn't come back once handled; the "+" menu still has it
         #expect(harness.addStarterPack().map(\.name) == ["QA"])
 
-        try? FileManager.default.removeItem(at: AgentStore.profilesFile)
-        let other = AgentHarness(catalog: ModelCatalog())
+        let other = AgentHarness(catalog: ModelCatalog(), profileStore: TestHome.profileStore())
         other.dismissStarterPack()
         #expect(other.profiles.isEmpty && !other.offersStarterPack && other.missingStarterAgents.count == 4)
     }
 
     @Test func youChooseWhichPackAgentsToAddAndExistingOnesAreNeverDuplicated() async throws {
         AppHome.bootstrap()
-        try? FileManager.default.removeItem(at: AgentStore.profilesFile)
-        let harness = AgentHarness(catalog: ModelCatalog())
+        let harness = AgentHarness(catalog: ModelCatalog(), profileStore: TestHome.profileStore())
         // Only the ones ticked.
         #expect(harness.addStarterPack(only: ["Project Manager", "Verificador"]).map(\.name) == ["Project Manager", "Verificador"])
         #expect(harness.missingStarterAgents.map(\.name) == ["Developer", "QA"])
@@ -484,7 +481,7 @@ struct AgentHarnessTests {
         env.harness.saveNow()
 
         // "Relaunch": a new harness reads the saved tasks.
-        let relaunched = AgentHarness()
+        let relaunched = AgentHarness(profileStore: env.harness.profileStore)
         relaunched.attach(env.store, refreshModels: false)
         let t = try #require(relaunched.tasks.first)
         #expect(t.status == .interrupted && t.error?.contains("closed while this task was running") == true)

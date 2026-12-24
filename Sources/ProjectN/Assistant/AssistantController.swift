@@ -1358,8 +1358,8 @@ final class AssistantController: ObservableObject {
         cancelAI()
         orb.phase = .thinking
         let system = AssistantAI.systemPrompt()
-        let input = AssistantAI.snapshot(store: store, harness: harness, panel: panel)
-            + "\n\nRecent conversation:\n" + log.filter { !$0.notice && !$0.provisional }.suffix(7).dropLast()
+        let state = AssistantAI.snapshot(store: store, harness: harness, panel: panel)
+        let question = "Recent conversation:\n" + log.filter { !$0.notice && !$0.provisional }.suffix(7).dropLast()
                 .map { ($0.fromUser ? "User: " : "Assistant: ") + $0.text }.joined(separator: "\n")
             + "\n\nUser request: \(text)"
         let token = UUID()
@@ -1374,9 +1374,9 @@ final class AssistantController: ObservableObject {
                 let onText: (String) -> Void = { [weak self] piece in self?.streamed(piece, token: token, lang: lang) }
                 let raw: String
                 if self.aiProvider == .claude && self.keepWarm {
-                    raw = try await AssistantBrain.shared.ask(input, model: self.aiModel, system: system, onText: onText)
+                    raw = try await AssistantBrain.shared.ask(question, state: state, model: self.aiModel, system: system, onText: onText)
                 } else {
-                    raw = try await Enhancer.stream(system: system, input: input, settings: NVoiceSettings.shared, timeout: 60,
+                    raw = try await Enhancer.stream(system: system, input: state + "\n\n" + question, settings: NVoiceSettings.shared, timeout: 60,
                                                     provider: self.aiProvider, model: self.aiModel, onText: onText)
                 }
                 self.streamDone(raw, token: token, lang: lang)

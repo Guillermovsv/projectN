@@ -63,7 +63,7 @@ struct FileDropTests {
         let workspace = store.createWorkspace(name: "Drop", projectIDs: [project.id])
         let pane = try #require(store.addPane(tool: .claude, in: workspace.id, space: workspace.spaces[0].id))
         store.selectWorkspace(workspace.id)
-        let harness = AgentHarness(catalog: ModelCatalog())
+        let harness = AgentHarness(catalog: ModelCatalog(), profileStore: TestHome.profileStore())
         if harness.profiles.isEmpty { harness.saveProfile(.projectManager()) }
         let nav = NavigationModel()
         nav.switchMode(.workspaces)

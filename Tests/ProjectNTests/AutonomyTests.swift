@@ -157,6 +157,12 @@ struct AutonomyTests {
         #expect(child.depth == 1 && child.rootTaskID == pm.id && child.origin.delegatedBy == "Project Manager")
         #expect(child.origin.slackThreadTS == "2.1")
         #expect(r1.count == 2 && r1[1].contains("\"all_finished\":true") && r1[1].contains("RESULT-new"))
+        // Waiting again doesn't send the same result twice; get_task still has it.
+        let (_, again) = await mcp([("wait_for_tasks", ["timeout_seconds": 5]), ("get_task", ["task_id": child.id.uuidString])], task: pm.id, env: env)
+        #expect(again[0].contains("already sent to you") && !again[0].contains("RESULT-new") && again[1].contains("RESULT-new"))
+        // An agent that doesn't exist: the answer says who there is.
+        let (_, nobody) = await mcp([("delegate_task", ["agent": "Legal", "instruction": "x", "context": "y"])], task: pm.id, env: env)
+        #expect(nobody.first?.contains("Developer (") == true)
         // One status message for the request: edited, not a new post per step.
         try await waitUntil { env.posts.edits.contains { $0.contains("✅ *Developer*: terminado") } }
         #expect(env.posts.texts(thread: "2.1").filter { $0.contains("🔄") || $0.contains("Developer") }.count == 1)

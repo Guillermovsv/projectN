@@ -17,6 +17,11 @@ enum TestHome {
         return url
     }()
 
+    /// An agents.json of its own: suites run in parallel, and agents in a shared file are never dropped.
+    static func profileStore() -> AgentProfileStore {
+        AgentProfileStore(file: url.appendingPathComponent("profiles-\(UUID())/agents.json"))
+    }
+
     /// Project folders for agent tests. Outside the ProjectN home, which agents may never use.
     static let projects: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("projectn-test-projects-\(UUID())")

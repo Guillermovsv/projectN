@@ -510,7 +510,7 @@ struct AssistantPaneExecutionTests {
         store.state = state
         store.state.ui.selectedWorkspaceID = workspace.id
         store.state.ui.selectedSpaceID = workspace.spaces[0].id
-        let harness = AgentHarness()
+        let harness = AgentHarness(profileStore: TestHome.profileStore())
         let assistant = AssistantController()
         let oldSpeak = assistant.speakReplies, oldHandsFree = assistant.handsFree
         assistant.speakReplies = false
@@ -698,7 +698,7 @@ struct AssistantSoundsLikeTests {
         let old = (assistant.speakReplies, assistant.handsFree, assistant.useAI)
         assistant.speakReplies = false; assistant.handsFree = false; assistant.useAI = false
         defer { assistant.speakReplies = old.0; assistant.handsFree = old.1; assistant.useAI = old.2 }
-        let harness = AgentHarness(), panel = RightPanelModel(), nav = NavigationModel()
+        let harness = AgentHarness(profileStore: TestHome.profileStore()), panel = RightPanelModel(), nav = NavigationModel()
         assistant.attach(store: store, harness: harness, panel: panel, nav: nav)
 
         assistant.handle("Vamos al espacio de Boys")

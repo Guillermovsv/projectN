@@ -249,6 +249,8 @@ Each profile has: name, role, provider (Anthropic / OpenAI / other compatible), 
 
 All four work in every project with one session per project. QA and the Verificador can run commands but only write in `.qa/` (evidence), so they never change the code they check. Installs from before the pack keep their agents and don't get the offer.
 
+**Your agents are never lost** (`AgentProfileStore.swift`) — an agent only leaves `agents.json` when you delete it. Every change of the list is copied to `backups/agents` (the last 60), and if the file is ever missing, damaged or emptied, ProjectN brings your agents back from the newest copy and says so in the Agents view. Deleted one by mistake? **+ → Restore Deleted Agents…** lists every agent in the backups that you don't have now. The first time a new version opens it also copies your agents, workspaces, settings, integrations, canvas and MCP servers to `backups/versions` (the last 8).
+
 **Create with AI** (the **+** menu in the Agents view or in Settings → Agents): describe the agent in a few words, answer 2–4 quick questions (with options to pick), and Claude designs the whole profile — name, role, detailed instructions, access, tools, model and effort, context files, MCP servers, projects, emoji and schedules. Review and edit it, then create it. Uses your Claude Code login (`claude -p`, no tools).
 
 The editor is split into tabs: **General** (name, role, model, effort, limits) · **Instructions** · **Access** · **Integrations** (MCP servers, CLI tools, API keys) · **Projects** (where it may work, context files) · **Schedules**.
@@ -374,6 +376,7 @@ Models must appear in the app's catalog; efforts must be supported by the select
   scrollback/    saved terminal output, restored on relaunch
   settings.json  app settings
   agents.json    agent profiles (no credentials)
+  backups/       copies of your agents, of your files before each new version, and of any file that got damaged
   agents/        task history, audit log, model list cache, handled Slack events,
                  deliveries/ (criteria, findings, cycle and worktrees of each request)
   integrations.json  Slack settings (tokens are in secrets.json)

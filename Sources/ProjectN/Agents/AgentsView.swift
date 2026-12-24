@@ -119,6 +119,7 @@ struct AgentsSidebar: View {
     var onHide: () -> Void
     @ViewState private var creating = false
     @ViewState private var choosingPack = false
+    @ViewState private var restoring = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -134,6 +135,7 @@ struct AgentsSidebar: View {
                     Button { newAgent() } label: { Label("Blank Agent", systemImage: "plus") }
                     Divider()
                     StarterPackMenuItem { choosingPack = true }
+                    Button { restoring = true } label: { Label("Restore Deleted Agents…", systemImage: "arrow.uturn.backward") }
                 } label: { Image(systemName: "plus") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("New agent")
@@ -153,6 +155,10 @@ struct AgentsSidebar: View {
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 24)
+                    if let notice = agents.recoveryNotice {
+                        AgentsRecoveredCard(text: notice) { agents.recoveryNotice = nil }
+                            .padding(.bottom, 6)
+                    }
                     if agents.offersStarterPack && !agents.profiles.isEmpty {
                         StarterPackCard { choosingPack = true }
                             .padding(.bottom, 6)
@@ -173,6 +179,9 @@ struct AgentsSidebar: View {
         }
         .sheet(isPresented: $choosingPack) {
             StarterPackSheet { id in nav.showDeliveries = false; nav.selectedAgentID = id }
+        }
+        .sheet(isPresented: $restoring) {
+            RestoreAgentsSheet { id in nav.showDeliveries = false; nav.selectedAgentID = id }
         }
     }
 
@@ -391,6 +400,65 @@ struct StarterPackMenuItem: View {
     }
 }
 
+/// Your agents came back from a backup when ProjectN opened.
+struct AgentsRecoveredCard: View {
+    let text: String
+    var dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(Color.accentColor)
+            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: dismiss) { Image(systemName: "xmark").font(.caption2) }.buttonStyle(.plain).help("Dismiss")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// Agents that are in the backups but not in your list, each as it was last saved.
+struct RestoreAgentsSheet: View {
+    @EnvironmentObject var agents: AgentHarness
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var found: [AgentProfileStore.Restorable] = []
+    var onRestored: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Restore deleted agents").font(.title3.weight(.semibold))
+            if found.isEmpty {
+                Text("The backups have no agents besides the ones in your list.").foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(found) { r in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(r.agent.name).font(.callout.weight(.medium))
+                                Text("\(r.agent.role) · \(r.agent.model) · saved \(r.savedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Restore") {
+                                agents.restoreAgent(r.agent)
+                                found = agents.restorableAgents()
+                                onRestored(r.id)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(16)
+        .frame(width: 520)
+        .onAppear { found = agents.restorableAgents() }
+    }
+}
+
 // MARK: - Detail
 
 /// Agents view, center: the selected agent, its conversations (one per task) as a vertical list, the task's terminal or result, and a message box.
@@ -402,6 +470,7 @@ struct AgentsDetailView: View {
     @Environment(\.sidebarVisible) private var sidebarVisible
     @Environment(\.showSidebar) private var showSidebar
     @Environment(\.modeActive) private var active
+    @ViewState private var restoring = false
 
     var body: some View {
         Group {
@@ -419,6 +488,8 @@ struct AgentsDetailView: View {
                             .frame(maxWidth: 520)
                         Button("Or create your own in Agent Settings") { nav.openSettings(.agents, panel: panel) }
                             .buttonStyle(.link)
+                        Button("Had agents before? Restore them from the backups…") { restoring = true }
+                            .buttonStyle(.link)
                     }
                     .padding(32)
                     .frame(maxWidth: .infinity)
@@ -435,6 +506,7 @@ struct AgentsDetailView: View {
             }
         }
         .background(Color.appSurface)
+        .sheet(isPresented: $restoring) { RestoreAgentsSheet { id in nav.selectedAgentID = id } }
         // Stays mounted behind the Workspaces view: hand the Files panel etc. back to the selected space.
         .onChange(of: active) { _, isActive in if !isActive { store.focusOverride = nil } }
         .onDisappear { store.focusOverride = nil }

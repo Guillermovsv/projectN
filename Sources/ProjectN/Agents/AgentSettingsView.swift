@@ -58,6 +58,7 @@ struct AgentsSettingsView: View {
                         Button { selection = newProfile() } label: { Label("Blank Agent", systemImage: "plus") }
                         Divider()
                         StarterPackMenuItem { choosingPack = true }
+                        Button { restoring = true } label: { Label("Restore Deleted Agents…", systemImage: "arrow.uturn.backward") }
                     } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("New agent")
@@ -84,19 +85,21 @@ struct AgentsSettingsView: View {
         .sheet(isPresented: $choosingPack) {
             StarterPackSheet { id in selection = id }
         }
+        .sheet(isPresented: $restoring) { RestoreAgentsSheet { id in selection = id } }
         .alert("Delete \(selection.flatMap { agents.profile($0)?.name } ?? "agent")?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 if let id = selection { agents.deleteProfile(id); selection = agents.profiles.first?.id }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its running tasks are cancelled. Task history is kept.")
+            Text("Its running tasks are cancelled. Task history is kept. You can bring it back from + → Restore Deleted Agents.")
         }
     }
 
     @ViewState private var confirmDelete = false
     @ViewState private var creatingWithAI = false
     @ViewState private var choosingPack = false
+    @ViewState private var restoring = false
 
     private func newProfile() -> UUID {
         var p = AgentProfile(name: "New Agent", role: "Developer", model: "claude-sonnet-5-5", effort: "medium",

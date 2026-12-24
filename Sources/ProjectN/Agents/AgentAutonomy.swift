@@ -107,9 +107,18 @@ extension AgentHarness {
 
     nonisolated static func claudeJSON(home: String = NSHomeDirectory()) -> [String: Any] {
         let file = URL(fileURLWithPath: home).appendingPathComponent(".claude.json")
+        // Claude Code keeps all its projects' state in it (it can be MBs) and this is read on the main thread for
+        // every launch and `list_agents`: parsed again only when it changed.
+        let at = try? FileManager.default.attributesOfItem(atPath: file.path)
+        let stamp = "\((at?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)-\(at?[.size] ?? 0)-\(at?[.systemFileNumber] ?? 0)"
+        if let c = claudeJSONCache.withLock({ $0[file.path] }), c.stamp == stamp { return c.json }
         guard let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        claudeJSONCache.withLock { $0[file.path] = (stamp, json) }
+        return json
     }
+
+    private nonisolated static let claudeJSONCache = LockedBox<[String: (stamp: String, json: [String: Any])]>([:])
 
     /// Your own servers in Claude Code (every project).
     nonisolated static func userClaudeMCPServers(_ claudeJSON: [String: Any]) -> [String: Any] {
@@ -440,10 +449,28 @@ extension AgentHarness {
             guard let target, target.id != Store.coordinationProjectID else {
                 reply("You work outside the projects: pass `project` (the project the fact is about).", true); return
             }
+            var outdated: String?
+            if let quoted = a["replaces"] as? String, !quoted.trimmingCharacters(in: .whitespaces).isEmpty {
+                let found = AgentStore.projectNotes(target.id, quoting: quoted)
+                guard found.count == 1 else {
+                    reply("Not saved: `replaces` must quote exactly one note, and \(found.count) match. Find it with project_notes and copy its text.", true); return
+                }
+                outdated = found[0]
+            }
+            let similar = AgentStore.similarProjectNotes(target.id, to: note).filter { $0 != outdated }
             let added = AgentStore.addProjectNote(target.id, note, by: t.agentName)
+            if added, let outdated {
+                AgentStore.removeProjectNote(target.id, line: outdated)
+                AuditLog.record("project.note_replaced", ["agent": t.agentName, "project": target.name, "old": outdated, "note": note])
+            }
             if added { noteDecisionSaved(note, task: t) }
             AuditLog.record("project.note", ["agent": t.agentName, "project": target.name, "note": note])
-            reply(added ? "Saved. Every agent working on \(target.name) gets it from now on." : "Already in the project notes.", false)
+            var answer = added ? "Saved. Every agent working on \(target.name) gets it from now on." : "Already in the project notes."
+            if added, !similar.isEmpty {
+                answer += " Similar notes that were already there:\n" + similar.map { PromptComposer.oneLine($0, 300) }.joined(separator: "\n")
+                    + "\nIf yours makes one of them outdated, tell the user which in your answer."
+            }
+            reply(answer, false)
 
         case "project_info":
             guard needDelegate() else { return }
@@ -486,29 +513,34 @@ extension AgentHarness {
             let projectPath = store?.project(t.projectID)?.path ?? ""
             let inherited = Array(Self.claudeCodeMCPServers(projectPath: projectPath).keys)
             let codexOwn = Array(codexOwnMCPServers().keys)
-            let list = availableAgents().filter { $0.id != profile.id }.map { p -> [String: Any] in
-                // A Codex agent also has the servers of Codex's own config it isn't turned off for.
-                let servers = Set(p.mcpServers + inherited.filter(p.usesClaudeMCP)
-                                  + (p.runtime == .codexCLI ? codexOwn.filter(p.usesClaudeMCP) : []))
-                return ["name": p.name, "role": p.role, "runtime": p.runtime.label, "model": p.model, "access": p.permission.label,
+            let others = availableAgents().filter { $0.id != profile.id }
+            // A Codex agent also has the servers of Codex's own config it isn't turned off for.
+            let servers = others.map { p in
+                Set(p.mcpServers + inherited.filter(p.usesClaudeMCP) + (p.runtime == .codexCLI ? codexOwn.filter(p.usesClaudeMCP) : []))
+            }
+            // Listed once: repeating them for every agent was most of this answer, and it stays in the conversation.
+            let shared = servers.dropFirst().reduce(servers.first ?? []) { $0.intersection($1) }
+            let list = zip(others, servers).map { p, own -> [String: Any] in
+                return ["name": p.name, "role": p.role, "model": p.model, "access": p.permission.label,
                         "cli": p.runtime.label, "copies_per_project": p.copiesPerProject,
                         "autonomy": p.autonomy == .full ? p.autonomy.label : p.autoMode ? "Auto mode" : p.autonomy.label,
                         "projects": p.allProjects ? "all" : (store?.state.projects.filter { p.mayAccess($0.id) }.map(\.name).joined(separator: ", ") ?? ""),
-                        "mcp_servers_in_this_project": servers.sorted(), "cli_tools": p.cliTools, "can_delegate": p.canDelegate,
+                        "other_mcp_servers": own.subtracting(shared).sorted(), "cli_tools": p.cliTools, "can_delegate": p.canDelegate,
                         "busy": tasks.contains { $0.agentID == p.id && $0.status.isActive },
                         // Without these a coordinator read "busy" as "taken" and sent dev work to another role.
                         "max_parallel_tasks": max(1, p.concurrencyLimit),
                         "free_slots": max(0, max(1, p.concurrencyLimit) - activeCount(agent: p.id)),
                         "working_on": tasks.filter { $0.agentID == p.id && ($0.status.isActive || $0.status == .queued) }.map(liveStatus)]
             }
-            reply(Self.json(["agents": list,
+            reply(Self.json(["agents": list, "mcp_servers_all_have": shared.sorted(),
                              "note": "working_on shows each agent's live tasks; `blocked_on_user` means it is stopped until the user answers (tell the user). An agent runs up to max_parallel_tasks tasks at once (in different projects; edits in the same project take turns): for several pieces of work for one role, delegate each to that same agent instead of an agent with another role."]), false)
 
         case "delegate_task":
             guard needDelegate() else { return }
-            let agentName = (a["agent"] as? String ?? "").folded
-            guard let target = availableAgents().first(where: { $0.name.folded == agentName || $0.id.uuidString.lowercased() == agentName }) else {
-                reply("No enabled agent named “\(a["agent"] as? String ?? "")”. Call list_agents.", true); return
+            let agentName = a["agent"] as? String ?? ""
+            guard let target = Self.agent(named: agentName, in: availableAgents()) else {
+                let names = availableAgents().filter { $0.id != profile.id }.map { "\($0.name) (\($0.role))" }.joined(separator: ", ")
+                reply("No enabled agent named “\(agentName)”. You can delegate to: \(names.isEmpty ? "nobody yet" : names).", true); return
             }
             guard target.id != profile.id else { reply("Delegate to another agent, not to yourself.", true); return }
             let bare = (a["instruction"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -688,7 +720,14 @@ extension AgentHarness {
         let allDone = children.allSatisfy { $0.status.isFinished }
         let orchestratorGone = task(orchestrator)?.status.isFinished ?? true
         if !pending.isEmpty || allDone || Date() >= deadline || orchestratorGone {
-            var out: [String: Any] = ["tasks": children.map(snapshot)]
+            // A result it already got from an earlier wait isn't sent again: it's in its conversation.
+            let given = resultsGiven[orchestrator] ?? []
+            var out: [String: Any] = ["tasks": children.map { c -> [String: Any] in
+                var d = snapshot(c)
+                if given.contains(c.id), d["result"] != nil { d["result"] = "(already sent to you; get_task shows it again)" }
+                return d
+            }]
+            resultsGiven[orchestrator] = given.union(children.filter { $0.status.isFinished && $0.result != nil }.map(\.id))
             if !pending.isEmpty {
                 out["requests_for_you"] = pending.map {
                     ["request_id": $0.id.uuidString, "from_agent": $0.agentName, "kind": $0.kind.rawValue,
@@ -759,6 +798,21 @@ extension AgentHarness {
         return d
     }
 
+    /// The agent a coordinator means: its name or id, or else the only one it can be by a usual name of its role
+    /// ("dev" → Developer, "tester" → QA) or by its role. Never a guess between two.
+    static func agent(named raw: String, in agents: [AgentProfile]) -> AgentProfile? {
+        let n = raw.folded.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return nil }
+        if let exact = agents.first(where: { $0.name.folded == n || $0.id.uuidString.lowercased() == n }) { return exact }
+        var meant: Set<String> = [n]
+        for (name, aliases) in AgentStarterPack.aliases where name.folded == n || aliases.contains(n) {
+            meant.formUnion(aliases + [name.folded])
+        }
+        let byName = agents.filter { meant.contains($0.name.folded) }
+        let hits = byName.isEmpty ? agents.filter { meant.contains($0.role.folded) } : byName
+        return hits.count == 1 ? hits[0] : nil
+    }
+
     /// A project the agent may access, by (folded) name or folder name.
     func namedProject(_ name: String, for profile: AgentProfile) -> Project? {
         let n = name.folded.trimmingCharacters(in: .whitespaces)
@@ -774,6 +828,14 @@ extension AgentHarness {
     }
 }
 
+/// A value behind a lock.
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ v: Value) { value = v }
+    func withLock<R>(_ body: (inout Value) -> R) -> R { lock.withLock { body(&value) } }
+}
+
 /// MCP tool definitions served to agents (depends on whether the caller may delegate).
 enum AgentTools {
     static func definitions(canDelegate: Bool) -> [[String: Any]] {
@@ -787,6 +849,7 @@ enum AgentTools {
                            "project": str("Project name; default: your project.")], []),
                      tool("save_project_note", "Save one durable fact about this project for every agent that works on it: where tasks / docs live (Notion page or database links and IDs), site URLs, MCP server names, conventions, decisions. Not a log of what you did or changed. No secrets.",
                           ["note": str("The fact, self-contained, with links / IDs."),
+                           "replaces": str("Text of the existing note this one corrects (copied from project_notes): it's taken out."),
                            "project": str("Project name; default: your project (required for coordinators working outside projects).")], ["note"]),
                      tool("record_decision", "Record one decision you took on your own instead of asking (an ambiguity you resolved, an option you chose, an assumption you built on). The user reads them in the request's delivery. Not a log of work done. No secrets.",
                           ["decision": str("What you decided, self-contained, one or two sentences."),
