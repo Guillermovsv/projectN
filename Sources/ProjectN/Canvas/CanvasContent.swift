@@ -192,6 +192,8 @@ final class CanvasBrowserView: NSView, NSTextFieldDelegate {
 final class CanvasNoteView: NSScrollView, NSTextViewDelegate {
     let text: NSTextView
     private var pending: DispatchWorkItem?
+    /// The note's own undo history: the window's outlives a closed note, and ⌘Z would then crash.
+    private let undo = UndoManager()
     var onText: (String) -> Void = { _ in }
 
     init(_ string: String) {
@@ -227,6 +229,8 @@ final class CanvasNoteView: NSScrollView, NSTextViewDelegate {
         super.setFrameSize(s)
         text.setFrameSize(NSSize(width: contentSize.width, height: max(text.frame.height, contentSize.height)))
     }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
     func textDidChange(_ n: Notification) {
         pending?.cancel()

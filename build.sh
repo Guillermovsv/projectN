@@ -59,6 +59,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <!-- Built-in NVoice dictation -->
   <key>NSMicrophoneUsageDescription</key><string>ProjectN uses your microphone for NVoice dictation and the Assistant. When enabled, “Hey N” wake listening runs on-device while ProjectN is open.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>ProjectN transcribes NVoice dictation and Assistant speech on-device.</string>
+  <!-- Pages in the built-in browser can ask for the camera; without this text macOS kills the app instead of asking you -->
+  <key>NSCameraUsageDescription</key><string>Pages you open in ProjectN's built-in browser can use your camera if you allow it.</string>
   <key>NSAppleEventsUsageDescription</key><string>ProjectN pastes transcribed text into the active app (NVoice).</string>
   <key>NSAppTransportSecurity</key>
   <dict>

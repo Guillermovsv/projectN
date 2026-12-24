@@ -67,7 +67,7 @@ struct PromptInput: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? InputTextView else { return }
-        if tv.string != text { tv.string = text; tv.needsDisplay = true }
+        if tv.string != text { context.coordinator.replaceText(of: tv, with: text); tv.needsDisplay = true }
         if tv.placeholder != placeholder { tv.placeholder = placeholder; tv.needsDisplay = true }
         if focusTrigger != context.coordinator.lastFocusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
@@ -78,7 +78,19 @@ struct PromptInput: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PromptInput
         var lastFocusTrigger = 0
+        /// This view's own undo history. The window's is shared and outlives the view: ⌘Z after the view was gone
+        /// undid into freed memory and closed the app.
+        private let undo = UndoManager()
         init(_ p: PromptInput) { parent = p; lastFocusTrigger = p.focusTrigger }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+        /// Sets the text from code. Undo steps recorded for the old text don't fit the new one, so they go.
+        func replaceText(of tv: NSTextView, with s: String) {
+            tv.breakUndoCoalescing()
+            tv.string = s
+            undo.removeAllActions()
+        }
 
         func attach(_ tv: NSTextView) {
             parent.onAttach { [weak tv] s in
@@ -108,7 +120,7 @@ struct PromptInput: NSViewRepresentable {
             guard let tv = n.object as? NSTextView else { return }
             // Typing "@" opens the agent picker (the "@" itself isn't kept).
             if tv.string.count == parent.text.count + 1, tv.string.hasSuffix("@") {
-                tv.string.removeLast()
+                replaceText(of: tv, with: String(tv.string.dropLast()))
                 parent.onAt()
             }
             parent.text = tv.string
