@@ -14,6 +14,25 @@ private struct TerminalScreenReader: @unchecked Sendable {
         guard let snap = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)) else { return [] }
         return snap.rows.suffix(count).map(\.text)
     }
+
+    func inputBox() -> TerminalSession.InputBox {
+        guard let snap = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)) else { return .hidden }
+        // In a new session Claude draws at the top of the pane: skip the unused rows below it.
+        let end = snap.rows.lastIndex { !$0.text.allSatisfy { $0.isWhitespace || $0 == "\0" } } ?? -1
+        let rows = Array(snap.rows.prefix(end + 1).suffix(24))
+        return TerminalSession.inputBox(rows: rows.map(\.text)) { i in
+            var text = "", afterGlyph = false
+            for cell in rows[i].cells {
+                if !afterGlyph { if cell.text == "❯" || cell.text == ">" { afterGlyph = true }; continue }
+                let style = cell.attribute.style
+                if style.contains(.dim) || style.contains(.inverse) || style.contains(.invisible) { continue }
+                if TerminalSession.isGray(cell.attribute.fg) { continue }
+                // Cells nothing was drawn in hold a NUL, not a space: counted as text, an empty box looked like a draft.
+                text += cell.text.isEmpty || cell.text == "\0" ? " " : cell.text
+            }
+            return text
+        }
+    }
 }
 
 /// A live terminal (pty + view). Kept alive by the Store while you move in and out of workspaces.
@@ -432,15 +451,18 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         view.send(txt: text)
     }
 
-    private var nextSlashCommand = DispatchTime.now()
-
     /// Slash commands waiting to be typed, in order.
     private var slashQueue: [String] = []
     private var slashTyping = false
+    /// Until when "Switch model?" on screen is the answer to a command typed here (you already chose in the menu).
+    private var confirmSwitchUntil = Date.distantPast
+    private var lastSwitchConfirm = Date.distantPast
+    /// A change is held back: the agent asks you something, or there's a draft in its own input box.
+    @Published private(set) var slashWaiting = false
 
-    /// Types slash commands (e.g. "/model claude-opus-5-5") into the running agent, one after another. A command
-    /// is typed only while the agent's own input box is empty: typed after a draft there, its Return would send
-    /// your draft (with the command stuck to its end). It waits until you send or clear the draft.
+    /// Types slash commands (e.g. "/model claude-opus-5-5") into the running agent, one after another. Each step
+    /// follows what Claude shows instead of a fixed pause: a command is typed only into its empty input box. After a
+    /// draft there, Return would send your draft with the command stuck to its end; over a question, it would answer it.
     func runSlashCommands(_ commands: [String]) {
         // Changing the same setting again replaces the waiting command ("/effort high" then "/effort low").
         for cmd in commands {
@@ -448,59 +470,125 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
             slashQueue.removeAll { $0.split(separator: " ").first.map(String.init) == verb }
             slashQueue.append(cmd)
         }
-        typeNextSlashCommand()
+        guard !slashTyping, !slashQueue.isEmpty else { return }
+        slashTyping = true
+        waitForInputBox(since: Date())
     }
 
-    private func typeNextSlashCommand() {
-        guard !slashTyping, !slashQueue.isEmpty else { return }
-        guard isRunning, !terminated else { slashQueue = []; return }
-        slashTyping = true
-        // After the previous one: two quick changes used to end up on one line ("/effort medium/effort low").
-        DispatchQueue.main.asyncAfter(deadline: max(nextSlashCommand, .now())) { [weak self] in
+    private func endSlashCommands() {
+        slashQueue = []
+        slashTyping = false
+        if slashWaiting { slashWaiting = false }
+    }
+
+    private func waitForInputBox(since: Date) {
+        readInput { [weak self] input in
             guard let self else { return }
-            guard self.isRunning, !self.terminated else { self.slashQueue = []; self.slashTyping = false; return }
-            if self.inputHasDraft() {
-                self.nextSlashCommand = .now() + 0.5
-                self.slashTyping = false
-                self.typeNextSlashCommand()
+            let waited = Date().timeIntervalSince(since)
+            // A screen this doesn't recognize, with nothing being asked: type anyway after a while.
+            guard input == .empty || (input == .hidden && !self.needsInput && waited > 5) else {
+                if input == .confirmSwitch { self.confirmSwitch() }
+                if waited > 0.8, !self.slashWaiting { self.slashWaiting = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.waitForInputBox(since: since) }
                 return
             }
+            if self.slashWaiting { self.slashWaiting = false }
             let cmd = self.slashQueue.removeFirst()
             self.view.send(txt: cmd)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self else { return }
-                if self.isRunning { self.view.send(txt: "\r") }
-                // Give Claude time to finish the command (e.g. /model saves settings) before typing the next.
-                self.nextSlashCommand = .now() + 1.9
-                self.slashTyping = false
-                self.typeNextSlashCommand()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, self.isRunning, !self.terminated else { self?.endSlashCommands(); return }
+                self.view.send(txt: "\r")
+                self.confirmSwitchUntil = Date().addingTimeInterval(4)
+                self.followSlashCommand(cmd, entered: Date(), calm: 0, again: false)
             }
         }
     }
 
-    /// Text you typed in the agent's own input box ("❯ …"), not its dim placeholder or suggested prompt.
-    func inputHasDraft() -> Bool {
-        guard let snap = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)) else { return false }
-        let rows = Array(snap.rows.suffix(12))
-        // The input line is the last "❯" line drawn just under a horizontal rule.
-        guard let i = rows.lastIndex(where: { r in
-            let t = r.text.trimmingCharacters(in: .whitespaces)
-            return (t.hasPrefix("❯") || t.hasPrefix(">"))
-        }), i > 0, rows[i - 1].text.contains("──") else { return false }
-        var afterGlyph = false
-        for cell in rows[i].cells {
-            if !afterGlyph { if cell.text == "❯" || cell.text == ">" { afterGlyph = true }; continue }
-            guard !cell.text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            let style = cell.attribute.style
-            if style.contains(.dim) || style.contains(.inverse) || style.contains(.invisible) { continue }
-            if Self.isGray(cell.attribute.fg) { continue }
-            return true
+    /// Done when the input box is back, empty and steady; answers "Switch model?" on the way (asked when the
+    /// conversation is cached for the current model: the next command used to be typed over it and lost).
+    private func followSlashCommand(_ cmd: String, entered: Date, calm: Int, again: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.readInput { [weak self] input in
+                guard let self else { return }
+                let since = Date().timeIntervalSince(entered)
+                var calm = input == .empty ? calm + 1 : 0
+                var again = again
+                switch input {
+                case .confirmSwitch: self.confirmSwitch()
+                // Its Return didn't register (a busy screen).
+                case .draft(let text) where text == cmd && since > 1 && !again: again = true; self.view.send(txt: "\r"); calm = 0
+                default: break
+                }
+                guard (calm >= 3 && since > 0.25) || since > 4 else {
+                    self.followSlashCommand(cmd, entered: entered, calm: calm, again: again)
+                    return
+                }
+                if self.slashQueue.isEmpty {
+                    self.slashTyping = false
+                    self.confirmLateSwitch()
+                } else {
+                    self.waitForInputBox(since: Date())
+                }
+            }
         }
-        return false
+    }
+
+    /// With a long conversation the question can take a moment to appear.
+    private func confirmLateSwitch() {
+        guard !slashTyping, Date() < confirmSwitchUntil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, !self.slashTyping, Date() < self.confirmSwitchUntil else { return }
+            self.readInput { [weak self] input in
+                if input == .confirmSwitch { self?.confirmSwitch() }
+                self?.confirmLateSwitch()
+            }
+        }
+    }
+
+    private func confirmSwitch() {
+        guard Date() < confirmSwitchUntil, Date().timeIntervalSince(lastSwitchConfirm) > 0.5 else { return }
+        lastSwitchConfirm = Date()
+        view.send(txt: "\r")
+    }
+
+    /// What Claude Code's own input box shows.
+    enum InputBox: Equatable {
+        case empty
+        /// Text you typed there, not its dim placeholder or suggested prompt.
+        case draft(String)
+        /// "Switch model?" (this conversation is cached for the current one) with its Yes highlighted.
+        case confirmSwitch
+        /// No box on screen: a question, a menu, still starting.
+        case hidden
+    }
+
+    /// Reads it off the main thread (the terminal's lock can wait behind a large output batch).
+    private func readInput(_ done: @escaping @MainActor (InputBox) -> Void) {
+        guard isRunning, !terminated else { endSlashCommands(); return }
+        let reader = TerminalScreenReader(view: view)
+        screenQueue.async {
+            let input = reader.inputBox()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.isRunning, !self.terminated else { self.endSlashCommands(); return }
+                done(input)
+            }
+        }
+    }
+
+    /// `rows`: the bottom of the screen; `typed`: a row's text without dim, grey or inverse cells.
+    nonisolated static func inputBox(rows: [String], typed: (Int) -> String) -> InputBox {
+        let lines = rows.map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.contains(where: { $0 == "Switch model?" || $0.contains("is cached for the current") }),
+           lines.contains(where: { $0.hasPrefix("❯ 1. Yes") }) { return .confirmSwitch }
+        // The input line is the last "❯" line, drawn just under a horizontal rule.
+        guard let i = lines.lastIndex(where: { $0.hasPrefix("❯") || $0.hasPrefix(">") }), i > 0, lines[i - 1].contains("──") else { return .hidden }
+        let text = typed(i).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? .empty : .draft(text)
     }
 
     /// Greys used for placeholders and suggestions (bright black, or an r≈g≈b mid grey).
-    private static func isGray(_ c: Attribute.Color) -> Bool {
+    fileprivate nonisolated static func isGray(_ c: Attribute.Color) -> Bool {
         switch c {
         case .ansi256(let code): return code == 8 || (232...250).contains(code)
         case .trueColor(let r, let g, let b):
@@ -511,7 +599,16 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     }
 
     /// Types a message into the agent's input box (bracketed paste, so newlines don't submit early) and presses Return.
+    /// Sent right after choosing a model or effort, it goes in once that change is applied (well under a second), so the
+    /// two never mix on one line. A change that's being held back doesn't hold the message.
     func submit(_ text: String) {
+        if slashTyping, !slashWaiting {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.isRunning else { return }
+                self.submit(text)
+            }
+            return
+        }
         view.pasteText(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.isRunning else { return }

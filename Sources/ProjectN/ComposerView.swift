@@ -104,6 +104,8 @@ struct ComposerView: View, Equatable {
     @ViewState private var compact = false
     /// The agent shows a question or a menu and is waiting for your answer.
     @ViewState private var waiting: Bool
+    /// A model or effort you chose is still to be applied (see `TerminalSession.slashWaiting`).
+    @ViewState private var changeWaiting = false
 
     init(state: Store.ComposerState, pane: Pane, workspaceID: UUID, runtime: TerminalSession?, fills: Bool = false, commandReturn: Bool = true) {
         self.fills = fills
@@ -167,6 +169,7 @@ struct ComposerView: View, Equatable {
         .onReceive(state.$attachments.removeDuplicates()) { attachments = $0 }
         .onReceive(state.$recipients.removeDuplicates()) { recipients = $0 }
         .onReceive(waitingChanges) { waiting = $0 }
+        .onReceive(runtime?.$slashWaiting.removeDuplicates().eraseToAnyPublisher() ?? Just(false).eraseToAnyPublisher()) { changeWaiting = $0 }
         // A browser reference deleted from the text drops its highlight on the page.
         .onReceive(state.$text.debounce(for: .milliseconds(400), scheduler: RunLoop.main)) { _ in
             if !state.marks.isEmpty { state.pruneMarks() }
@@ -265,6 +268,11 @@ struct ComposerView: View, Equatable {
             Divider().frame(height: 14).padding(.horizontal, 2)
 
             LaunchOptionMenus(pane: pane, workspaceID: workspaceID, compact: compact)
+            if changeWaiting {
+                Image(systemName: "clock")
+                    .foregroundStyle(Color.orange)
+                    .help("The new model or effort isn't applied yet: \(pane.tool.label) is waiting for an answer, or has text in its own input box. It's applied as soon as you answer, send or clear it.")
+            }
 
             Spacer(minLength: 4)
 

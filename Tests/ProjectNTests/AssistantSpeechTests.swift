@@ -282,7 +282,8 @@ struct AssistantSpeechTests {
         return listener
     }
 
-    private func waitFor(seconds: TimeInterval = 4, _ condition: () -> Bool) async throws {
+    /// The limit only decides when to give up: in a full run the main thread can be busy with other tests for seconds.
+    private func waitFor(seconds: TimeInterval = 20, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try #require(condition())

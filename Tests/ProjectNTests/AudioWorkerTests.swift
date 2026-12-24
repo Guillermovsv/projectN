@@ -41,15 +41,16 @@ struct AudioWorkerTests {
     @Test func jobQueuedBehindHungJobNeverRuns() {
         let worker = AudioWorker(label: "test")
         let release = DispatchSemaphore(value: 0)
+        let started = DispatchSemaphore(value: 0)
         let blockerDone = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var queuedRan = false
 
         DispatchQueue.global().async {
-            let _: Int? = worker.run(timeout: 0.5, work: { release.wait(); return 1 })
+            let _: Int? = worker.run(timeout: 0.5, work: { started.signal(); release.wait(); return 1 })
             blockerDone.signal()
         }
-        Thread.sleep(forTimeInterval: 0.1)
+        #expect(started.wait(timeout: .now() + 20) == .success)
         let queued: Int? = worker.run(timeout: 0.1, work: { lock.withLock { queuedRan = true }; return 2 })
         #expect(queued == nil)
         #expect(blockerDone.wait(timeout: .now() + 2) == .success)
